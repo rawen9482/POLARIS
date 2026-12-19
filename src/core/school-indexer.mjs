@@ -327,7 +327,7 @@ export function scanSchoolDocuments(db, { roots = getDefaultSchoolRoots() } = {}
   }
 
   const existingRows = db
-    .prepare('SELECT abs_path, mtime_iso, size_bytes, file_hash, is_missing FROM school_documents')
+    .prepare('SELECT abs_path, root_name, mtime_iso, size_bytes, file_hash, is_missing FROM school_documents')
     .all();
   const existingMap = new Map(existingRows.map((r) => [r.abs_path, r]));
 
@@ -466,7 +466,9 @@ export function scanSchoolDocuments(db, { roots = getDefaultSchoolRoots() } = {}
     }
 
     for (const prev of existingRows) {
-      if (prev.is_missing === 0 && !seenPaths.has(prev.abs_path)) {
+      // Only mark missing if the document's root folder is actually mounted on this host
+      const rootAvailable = Boolean(rootFreshness[prev.root_name]?.exists);
+      if (rootAvailable && prev.is_missing === 0 && !seenPaths.has(prev.abs_path)) {
         markMissing.run(nowIso, prev.abs_path);
         removedCount += 1;
       }
@@ -506,6 +508,10 @@ export function scanSchoolDocuments(db, { roots = getDefaultSchoolRoots() } = {}
     `)
     .all();
 
+  const totalPresent = db
+    .prepare('SELECT COUNT(*) as c FROM school_documents WHERE is_missing = 0')
+    .get().c;
+
   const finishedAt = new Date().toISOString();
   const status = warnings.length > 0 ? 'partial' : 'ok';
   recordSyncRun(db, {
@@ -518,7 +524,8 @@ export function scanSchoolDocuments(db, { roots = getDefaultSchoolRoots() } = {}
     removedCount,
     errorMessage: warnings.join('; '),
     meta: {
-      totalIndexed: seenPaths.size,
+      totalIndexed: totalPresent,
+      scannedCount: seenPaths.size,
       deadlinesImported: parsedDeadlines.size,
       duplicateContentGroups: dupRows.length,
       roots: rootFreshness,
@@ -528,14 +535,15 @@ export function scanSchoolDocuments(db, { roots = getDefaultSchoolRoots() } = {}
   logActivity(db, {
     category: 'sync',
     action: 'school_docs_scan',
-    summary: `Indexed ${seenPaths.size} school files and synced ${parsedDeadlines.size} Datapunt deadlines.`,
+    summary: `Indexed ${totalPresent} school files (${seenPaths.size} scanned locally) and synced ${parsedDeadlines.size} Datapunt deadlines.`,
     entityType: 'school_documents',
   });
 
   return {
     ok: true,
     status,
-    totalIndexed: seenPaths.size,
+    totalIndexed: totalPresent,
+    scannedCount: seenPaths.size,
     addedCount,
     updatedCount,
     removedCount,

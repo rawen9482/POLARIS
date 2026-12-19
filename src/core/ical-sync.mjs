@@ -1,4 +1,11 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns';
+
+try {
+  dns.setDefaultResultOrder('ipv4first');
+} catch {
+  // ignore if unsupported
+}
 import { DEFAULT_TIMEZONE } from './config.mjs';
 import { getKnownSecretValues, getTimetableUrlInternal, redactSecrets } from './secrets.mjs';
 import { logActivity, recordSyncRun } from './sync-log.mjs';
@@ -458,7 +465,9 @@ export async function syncWindesheimTimetable(db, dataDir, { fetchImpl = globalT
 
     return { ok: true, httpStatus, finishedAt, ...counts };
   } catch (err) {
-    const safeMsg = redactSecrets(err?.message || String(err), knownSecrets);
+    const causeDetail = err?.cause?.code || err?.cause?.message || '';
+    const rawMsg = causeDetail ? `${err?.message || 'fetch failed'} (${causeDetail})` : err?.message || String(err);
+    const safeMsg = redactSecrets(rawMsg, knownSecrets);
     recordSyncRun(
       db,
       {

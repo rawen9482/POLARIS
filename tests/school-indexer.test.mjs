@@ -92,6 +92,13 @@ test('scanSchoolDocuments indexes multi-block Datapuntenoverzicht*.html and pres
     assert.equal(found.documents.length, 1);
     assert.equal(found.documents[0].tocOrder, 210);
     assert.equal(found.documents[0].isDuplicateContent, true);
+
+    // Re-scanning on a remote host where roots are NOT mounted must preserve cached docs!
+    const remoteScan = scanSchoolDocuments(db, {
+      roots: [{ name: 'Brightspace Mirror', path: path.join(dir, 'does-not-exist-on-linux') }],
+    });
+    assert.equal(remoteScan.removedCount, 0);
+    assert.equal(remoteScan.totalIndexed, 5);
   } finally {
     db.close();
     fs.rmSync(dir, { recursive: true, force: true });

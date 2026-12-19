@@ -1,8 +1,15 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+try {
+  dns.setDefaultResultOrder('ipv4first');
+} catch {
+  // ignore
+}
 
 import { getDefaultSchoolRoots, getDefaultWorkspaceRoot, resolveDataDir } from '../core/config.mjs';
 import { checkIntegrity, createBackup, listBackups, openDatabase } from '../core/db.mjs';
