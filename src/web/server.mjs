@@ -44,21 +44,22 @@ const COOKIE_NAME = 'polaris_session';
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MiB
 
 const PWA_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
-  <rect width="128" height="128" rx="28" fill="#0F141C"/>
-  <circle cx="64" cy="64" r="44" fill="none" stroke="#5AA9FF" stroke-width="6"/>
-  <path d="M64 18 L73 55 L110 64 L73 73 L64 110 L55 73 L18 64 L55 55 Z" fill="#5AA9FF"/>
-  <circle cx="64" cy="64" r="8" fill="#0F141C"/>
+  <rect width="128" height="128" rx="28" fill="#050609"/>
+  <rect x="6" y="6" width="116" height="116" rx="23" fill="none" stroke="rgba(225,29,72,0.5)" stroke-width="3"/>
+  <circle cx="64" cy="64" r="42" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2.5" stroke-dasharray="8 8"/>
+  <path d="M64 16 L73 55 L112 64 L73 73 L64 112 L55 73 L16 64 L55 55 Z" fill="#e11d48"/>
+  <circle cx="64" cy="64" r="8" fill="#050609" stroke="#ff2e5b" stroke-width="3"/>
 </svg>`;
 
 const WEB_MANIFEST = JSON.stringify(
   {
     name: 'POLARIS Command Center',
     short_name: 'POLARIS',
-    description: 'Personal Command Center for Windesheim HBO-ICT, Python self-study, tasks, and knowledge vault.',
+    description: 'Personal AI Command Center powered by ALIE — Windesheim HBO-ICT, Python self-study, tasks, and knowledge vault.',
     start_url: '/',
     display: 'standalone',
-    background_color: '#0f141c',
-    theme_color: '#0f141c',
+    background_color: '#050609',
+    theme_color: '#050609',
     icons: [
       {
         src: '/icon.svg',

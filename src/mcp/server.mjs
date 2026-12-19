@@ -147,7 +147,7 @@ export function createPolarisServer({
         ui: { resourceUri: APP_RESOURCE_URI },
         'com.google.antigravity/ui': {
           entrypoints: [
-            { type: 'aux_pane', title: 'POLARIS' },
+            { type: 'aux_pane', title: 'POLARIS', hideFloatingComposer: true },
             { type: 'global', title: 'POLARIS' },
           ],
         },

@@ -89,11 +89,62 @@ This transfers your KM1–KM5 scores, DP1–DP25 statuses, Python course, Knowle
   ```
   Restart/refresh the `polaris_command_center` MCP server in Antigravity. From that point on, **Home PC ALIE**, **School Laptop**, and **iPhone** all read and write the **exact same live database** on your Ubuntu server!
 
+---
+
+## Step 6 — Optional: 24/7 ALIE on Your iPhone (`agy remote-control`)
+
+This adds full **ALIE** chat (with all `polaris_*` tools and Study Dojo) on your iPhone **24/7 for \$0 extra cost** using your existing Google AI Pro plan, even when your Home PC is turned off.
+
+1. **Install Antigravity CLI (`agy`) on the Ubuntu server:**
+   ```bash
+   curl -fsSL https://antigravity.google/cli/install.sh | bash
+   source ~/.bashrc
+   agy --version
+   ```
+   *(If `antigravity.google/cli/install.sh` changes in a future release, check `https://antigravity.google/docs/cli/reference.md`.)*
+
+2. **Build the local `polaris` plugin on the Ubuntu server & point it at `polaris-web`:**
+   ```bash
+   cd ~/POLARIS
+   npm install
+   node scripts/build.mjs
+   ```
+   Copy your redacted ALIE rules file from your Windows Home PC (PowerShell) onto the Ubuntu server:
+   ```powershell
+   scp "$env:USERPROFILE\.gemini\config\plugins\polaris\rules\AGENTS.md" rawen@polaris-server:~/.gemini/config/plugins/polaris/rules/AGENTS.md
+   ```
+   Back on the Ubuntu server, connect the server's `polaris` plugin to `http://127.0.0.1:4310` so `agy` and `polaris-web.service` share the **single** live `/var/lib/polaris/polaris.db`:
+   ```bash
+   TOKEN="$(node ~/POLARIS/scripts/manage-remote.mjs show-token --data-dir=/var/lib/polaris | sed -n '2p')"
+   node ~/POLARIS/scripts/manage-remote.mjs connect --url "http://127.0.0.1:4310" --token "$TOKEN"
+   ```
+
+3. **Sign in to Google once (over SSH) & start Remote Control:**
+   ```bash
+   agy
+   ```
+   Follow the printed authorization URL in your browser to sign into your Google account, then exit (`Ctrl+D Ctrl+D`) and start the background remote daemon:
+   ```bash
+   agy remote-control start
+   agy remote-control status
+   ```
+
+4. **Open ALIE on Your iPhone:**
+   - Open **Safari** and go to **`https://antigravity.google.com`**.
+   - Sign in with the same Google account and pick **`polaris-server`**.
+   - Tap **Share → Add to Home Screen** (name it **ALIE**).
+   - You now have **two iPhone Home Screen apps**: **POLARIS** (instant dashboard/tasks/schedule/scores) and **ALIE** (24/7 AI mentor & Study Dojo connected to the exact same live database).
+
+---
+
 ### Useful Maintenance Commands on the Ubuntu Server
 
 ```bash
 # View live server logs
 journalctl -u polaris-web -f
+
+# Check Antigravity Remote Control daemon status (if Step 6 enabled)
+agy remote-control status
 
 # Update POLARIS after pushing new code to GitHub
 cd ~/POLARIS && git pull && sudo systemctl restart polaris-web

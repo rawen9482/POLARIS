@@ -11,7 +11,7 @@ const sourceAgentsPath = path.join(rootDir, '..', 'Systemprompt', 'AGENTS.md');
 
 fs.mkdirSync(distDir, { recursive: true });
 
-// 1. Bundle single-file MCP App UI (dist/app.html)
+// 1. Bundle single-file MCP App UI (dist/app.html) using shared Obsidian/Crimson design system
 const uiBundle = await esbuild.build({
   entryPoints: [path.join(rootDir, 'src', 'ui', 'app.js')],
   bundle: true,
@@ -23,7 +23,7 @@ const uiBundle = await esbuild.build({
 });
 
 const jsCode = uiBundle.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
-const cssCode = fs.readFileSync(path.join(rootDir, 'src', 'ui', 'styles.css'), 'utf8');
+const cssCode = fs.readFileSync(path.join(rootDir, 'src', 'ui-shared', 'design-system.css'), 'utf8');
 const template = fs.readFileSync(path.join(rootDir, 'src', 'ui', 'template.html'), 'utf8');
 const html = template
   .replace('/*__INLINE_CSS__*/', () => cssCode)
@@ -31,6 +31,20 @@ const html = template
 
 const htmlOutPath = path.join(distDir, 'app.html');
 fs.writeFileSync(htmlOutPath, html, 'utf8');
+
+// 1b. Bundle Self-Hosted Web / iPhone PWA assets (src/web/public/app.js + styles.css)
+const webPublicDir = path.join(rootDir, 'src', 'web', 'public');
+fs.mkdirSync(webPublicDir, { recursive: true });
+await esbuild.build({
+  entryPoints: [path.join(rootDir, 'src', 'web', 'client.mjs')],
+  bundle: true,
+  minify: true,
+  format: 'esm',
+  platform: 'browser',
+  target: ['es2022'],
+  outfile: path.join(webPublicDir, 'app.js'),
+});
+fs.writeFileSync(path.join(webPublicDir, 'styles.css'), cssCode, 'utf8');
 
 // 2. Bundle MCP server into dist/mcp-server.mjs
 const serverOutPath = path.join(distDir, 'mcp-server.mjs');
@@ -86,11 +100,12 @@ if (installPlugin) {
   };
   fs.writeFileSync(path.join(pluginDir, 'mcp_config.json'), `${JSON.stringify(mcpConfig, null, 2)}\n`, 'utf8');
 
-  // High-contrast transparent SVG logo (square 128x128 with ~12% margin)
+  // High-contrast Obsidian & Crimson SVG logo (square 128x128 with ~10% margin)
   const logoSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
-  <circle cx="64" cy="64" r="46" fill="none" stroke="#5AA9FF" stroke-width="6"/>
-  <path d="M64 18 L73 55 L110 64 L73 73 L64 110 L55 73 L18 64 L55 55 Z" fill="#5AA9FF"/>
-  <circle cx="64" cy="64" r="8" fill="#0F141C"/>
+  <rect x="12" y="12" width="104" height="104" rx="24" fill="#090B11" stroke="#E11D48" stroke-width="4"/>
+  <circle cx="64" cy="64" r="36" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="2" stroke-dasharray="6 6"/>
+  <path d="M64 22 L72 56 L106 64 L72 72 L64 106 L56 72 L22 64 L56 56 Z" fill="#E11D48"/>
+  <circle cx="64" cy="64" r="7" fill="#090B11" stroke="#FF2E5B" stroke-width="2.5"/>
 </svg>
 `;
   fs.writeFileSync(path.join(pluginDir, 'assets', 'logo.svg'), logoSvg, 'utf8');
