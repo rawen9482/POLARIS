@@ -1,0 +1,20 @@
+{
+  "name": "polaris-command-center",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "POLARIS personal AI Command Center core, SQLite storage, MCP server, and Antigravity MCP App UI.",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "sync:smoke": "node scripts/smoke-live.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "latest",
+    "@modelcontextprotocol/sdk": "latest",
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

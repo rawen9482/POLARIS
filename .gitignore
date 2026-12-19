@@ -1,0 +1,12 @@
+node_modules/
+dist/
+*.db
+*.db-wal
+*.db-shm
+secrets.json
+.env
+.env.*
+backups/
+exports/
+.DS_Store
+Thumbs.db

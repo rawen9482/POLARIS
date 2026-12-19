@@ -1,0 +1,784 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import {
+  RESOURCE_MIME_TYPE,
+  registerAppResource,
+  registerAppTool,
+} from '@modelcontextprotocol/ext-apps/server';
+import { z } from 'zod';
+
+import { getDefaultSchoolRoots, getDefaultWorkspaceRoot, resolveDataDir } from '../core/config.mjs';
+import { checkIntegrity, createBackup, listBackups, openDatabase } from '../core/db.mjs';
+import {
+  getSchedule,
+  getTodayDateInZone,
+  syncWindesheimTimetable,
+  updateEventPrepNotes,
+} from '../core/ical-sync.mjs';
+import { scanSchoolDocuments, searchSchoolDocuments } from '../core/school-indexer.mjs';
+import { getTimetableUrlStatus, setTimetableUrl } from '../core/secrets.mjs';
+import { getHomeDashboard } from '../core/services/dashboard.mjs';
+import {
+  discoverWorkspaceProjects,
+  getProject,
+  listProjects,
+  logProjectDecision,
+  upsertProject,
+} from '../core/services/projects.mjs';
+import { completeTask, deleteTask, listTasks, upsertTask } from '../core/services/tasks.mjs';
+import {
+  deleteNote,
+  exportSnapshot,
+  listMastery,
+  listNotes,
+  upsertMastery,
+  upsertNote,
+} from '../core/services/vault.mjs';
+import { getSyncStatus, logActivity } from '../core/sync-log.mjs';
+
+export const APP_RESOURCE_URI = 'ui://polaris/app.html';
+
+function loadAppHtml(customHtmlPath) {
+  const candidates = [
+    customHtmlPath,
+    process.env.POLARIS_APP_HTML,
+    path.join(path.dirname(fileURLToPath(import.meta.url)), 'app.html'),
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'dist', 'app.html'),
+  ].filter(Boolean);
+
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      return fs.readFileSync(p, 'utf8');
+    }
+  }
+
+  return `<!doctype html><html><body style="font-family:system-ui;padding:24px;"><h2>POLARIS UI bundle missing</h2><p>Run <code>node scripts/build.mjs</code> to generate <code>dist/app.html</code>.</p></body></html>`;
+}
+
+function okResult(text, structuredContent) {
+  return {
+    content: [{ type: 'text', text }],
+    structuredContent,
+  };
+}
+
+function errResult(err) {
+  const msg = err instanceof Error ? err.message : String(err);
+  return {
+    isError: true,
+    content: [{ type: 'text', text: `Error: ${msg}` }],
+  };
+}
+
+export function createPolarisServer({
+  dataDir = resolveDataDir(),
+  workspaceRoot = getDefaultWorkspaceRoot(),
+  schoolRoots = getDefaultSchoolRoots(workspaceRoot),
+  appHtmlPath = null,
+  memoryDb = false,
+} = {}) {
+  const db = openDatabase(dataDir, { memory: memoryDb });
+  const server = new McpServer({
+    name: 'polaris',
+    version: '0.1.0',
+  });
+
+  // Register MCP App HTML resource (served fresh on each open)
+  registerAppResource(
+    server,
+    'POLARIS Command Center UI',
+    APP_RESOURCE_URI,
+    {
+      description: 'Interactive POLARIS personal Command Center dashboard (Home, School Hub, Projects & Tasks, Knowledge Vault, Sync & System).',
+      mimeType: RESOURCE_MIME_TYPE,
+      _meta: {
+        ui: {
+          prefersBorder: false,
+        },
+      },
+    },
+    async () => ({
+      contents: [
+        {
+          uri: APP_RESOURCE_URI,
+          mimeType: RESOURCE_MIME_TYPE,
+          text: loadAppHtml(appHtmlPath),
+          _meta: {
+            ui: {
+              prefersBorder: false,
+            },
+          },
+        },
+      ],
+    }),
+  );
+
+  // Primary entrypoint tool: opens POLARIS in side pane (aux_pane) or full-page left sidebar (global)
+  registerAppTool(
+    server,
+    'polaris_open_dashboard',
+    {
+      title: 'POLARIS Command Center',
+      description:
+        'Open or refresh the interactive POLARIS Command Center dashboard showing upcoming Windesheim classes, deadlines, active projects, tasks, and sync status.',
+      inputSchema: z.object({
+        tab: z
+          .enum(['home', 'school', 'projects', 'vault', 'sync'])
+          .optional()
+          .describe('Optional initial tab to focus when opening POLARIS.'),
+      }),
+      _meta: {
+        ui: { resourceUri: APP_RESOURCE_URI },
+        'com.google.antigravity/ui': {
+          entrypoints: [
+            { type: 'aux_pane', title: 'POLARIS' },
+            { type: 'global', title: 'POLARIS' },
+          ],
+        },
+      },
+    },
+    async (args = {}) => {
+      try {
+        const dashboard = getHomeDashboard(db, dataDir);
+        const tab = args?.tab || 'home';
+        const lines = [
+          `POLARIS Command Center (${dashboard.todayDate}, ${dashboard.timeZone})`,
+          `- Classes today: ${dashboard.todayClasses.length} | Upcoming (14d): ${dashboard.upcomingClasses.length}`,
+          `- Open tasks: ${dashboard.counts.openTasks} (${dashboard.urgentTasks.length} urgent/deadlines)`,
+          `- Active projects: ${dashboard.counts.activeProjects} | Indexed school docs: ${dashboard.counts.schoolDocuments} | Notes: ${dashboard.counts.notes}`,
+          `- Timetable sync: ${dashboard.syncHealth.timetableLastSuccess ? dashboard.syncHealth.timetableLastSuccess.finishedAt : 'not synced yet'}${dashboard.syncHealth.timetableStale ? ' (stale)' : ''}`,
+        ];
+        return okResult(lines.join('\n'), { tab, dashboard });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  // Health & diagnostics
+  server.registerTool(
+    'polaris_health',
+    {
+      title: 'POLARIS Health Check',
+      description: 'Verify SQLite integrity, schema status, secret configuration (redacted), and counts.',
+      inputSchema: z.object({}),
+    },
+    async () => {
+      try {
+        const integrity = checkIntegrity(db);
+        const migrations = db.prepare('SELECT name, applied_at FROM schema_migrations ORDER BY name').all();
+        const secretStatus = getTimetableUrlStatus(dataDir);
+        const backups = listBackups(dataDir);
+        const dashboard = getHomeDashboard(db, dataDir);
+        const payload = {
+          ok: integrity.ok,
+          integrity,
+          migrations,
+          timetableSecret: secretStatus,
+          counts: dashboard.counts,
+          recentBackups: backups.slice(0, 5),
+        };
+        return okResult(
+          `POLARIS health: ${integrity.ok ? 'OK' : 'ISSUE'} | DB tables ready (${migrations.length} migrations) | Timetable URL configured: ${secretStatus.configured} | Events: ${dashboard.counts.timetableEvents}, School docs: ${dashboard.counts.schoolDocuments}, Open tasks: ${dashboard.counts.openTasks}, Projects: ${dashboard.counts.activeProjects}.`,
+          payload,
+        );
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  // Timetable tools
+  server.registerTool(
+    'polaris_sync_timetable',
+    {
+      title: 'Sync Windesheim Timetable',
+      description: 'Fetch the latest read-only Windesheim iCalendar feed from local secret storage and update cached classes.',
+      inputSchema: z.object({}),
+    },
+    async () => {
+      try {
+        const res = await syncWindesheimTimetable(db, dataDir);
+        if (!res.ok) {
+          return okResult(`Timetable sync failed (cached data preserved): ${res.error}`, res);
+        }
+        return okResult(
+          `Timetable synced (HTTP ${res.httpStatus}): ${res.totalParsed} events (+${res.addedCount} added, ${res.updatedCount} updated, ${res.removedCount} removed).`,
+          res,
+        );
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_get_schedule',
+    {
+      title: 'Get Windesheim Schedule',
+      description: 'Read cached Windesheim classes and holidays in Europe/Amsterdam time.',
+      inputSchema: z.object({
+        fromDate: z.string().optional().describe('Start date YYYY-MM-DD (defaults to today in Europe/Amsterdam).'),
+        days: z.number().int().min(1).max(180).optional().describe('Number of days ahead to include (default 14).'),
+        includeAllDay: z.boolean().optional().describe('Include all-day holidays/college-free events (default true).'),
+      }),
+    },
+    async (args = {}) => {
+      try {
+        const fromDate = args.fromDate || getTodayDateInZone();
+        const days = args.days ?? 14;
+        const events = getSchedule(db, {
+          fromDate,
+          days,
+          includeAllDay: args.includeAllDay ?? true,
+        });
+        const summary =
+          events.length === 0
+            ? `No scheduled events between ${fromDate} and +${days} days.`
+            : events
+                .slice(0, 20)
+                .map(
+                  (e) =>
+                    `- ${e.startIso} | ${e.summary}${e.location ? ` (${e.location})` : ''}${e.teacher ? ` — ${e.teacher}` : ''}`,
+                )
+                .join('\n');
+        return okResult(`Schedule from ${fromDate} (+${days}d): ${events.length} events.\n${summary}`, {
+          fromDate,
+          days,
+          events,
+        });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  // School document tools
+  server.registerTool(
+    'polaris_scan_school_docs',
+    {
+      title: 'Scan Local School Documents',
+      description:
+        'Scan Brightspace Mirror, Personal, and School Datapunten read-only; parse Table of Contents.html and Datapuntenoverzicht*.html deadlines.',
+      inputSchema: z.object({}),
+    },
+    async () => {
+      try {
+        const res = scanSchoolDocuments(db, { roots: schoolRoots });
+        return okResult(
+          `Indexed ${res.totalIndexed} school files (+${res.addedCount} new, ${res.updatedCount} updated, ${res.removedCount} missing) and synced ${res.deadlinesImported} Datapunt deadlines.`,
+          res,
+        );
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_search_school_docs',
+    {
+      title: 'Search School Documents',
+      description: 'Search indexed Windesheim school files (Brightspace Mirror, Personal, School Datapunten) by keyword, course block, or extension.',
+      inputSchema: z.object({
+        query: z.string().optional().describe('Search keywords (filename, Brightspace title, DP tag, or topic).'),
+        courseBlock: z.string().optional().describe('Filter by block (e.g., Hardware Interfacing, Infrastructuur, Software).'),
+        rootName: z.string().optional().describe('Filter by root (Brightspace Mirror, Personal, School Datapunten).'),
+        ext: z.string().optional().describe('Filter by file extension (e.g., .pdf, .docx, .pptx, .py).'),
+        limit: z.number().int().min(1).max(200).optional(),
+      }),
+    },
+    async (args = {}) => {
+      try {
+        const res = searchSchoolDocuments(db, args);
+        const top = res.documents
+          .slice(0, 15)
+          .map((d) => `- [${d.courseBlock}] ${d.tocTitle || d.filename} (${d.rootName}/${d.relPath})`)
+          .join('\n');
+        return okResult(
+          `Found ${res.documents.length} matching school docs (out of ${res.totalCount} indexed).\n${top}`,
+          res,
+        );
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  // Project tools
+  server.registerTool(
+    'polaris_discover_projects',
+    {
+      title: 'Discover Workspace Projects',
+      description: 'Scan top-level workspace project folders read-only and seed missing entries in POLARIS.',
+      inputSchema: z.object({}),
+    },
+    async () => {
+      try {
+        const res = discoverWorkspaceProjects(db, { workspaceRoot });
+        const projects = listProjects(db);
+        return okResult(
+          `Discovered ${res.discovered} workspace projects (+${res.added} added, ${res.updatedDocs} doc indexes refreshed).`,
+          { ...res, projects },
+        );
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_list_projects',
+    {
+      title: 'List Projects',
+      description: 'List POLARIS projects with current phase, priority, blockers, next steps, open task counts, and recent decisions.',
+      inputSchema: z.object({
+        status: z.enum(['active', 'paused', 'planned', 'completed', 'archived']).optional(),
+      }),
+    },
+    async (args = {}) => {
+      try {
+        const projects = listProjects(db, { status: args.status || '' });
+        const lines = projects.map(
+          (p) =>
+            `- ${p.name} [${p.status}/${p.priority}]${p.currentPhase ? ` — ${p.currentPhase}` : ''} | Open tasks: ${p.openTasks}${p.blocker ? ` | Blocker: ${p.blocker}` : ''}${p.nextStep ? ` | Next: ${p.nextStep}` : ''}`,
+        );
+        return okResult(`Projects (${projects.length}):\n${lines.join('\n')}`, { projects });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_upsert_project',
+    {
+      title: 'Create or Update Project',
+      description: 'Create a project or update its status, priority, phase, blocker, next step, or description.',
+      inputSchema: z.object({
+        id: z.string().optional().describe('Project slug ID (e.g., polaris, animerpg).'),
+        name: z.string().optional().describe('Display name (required when creating a new project).'),
+        workspacePath: z.string().optional(),
+        status: z.enum(['active', 'paused', 'planned', 'completed', 'archived']).optional(),
+        priority: z.enum(['P1', 'P2', 'P3']).optional(),
+        currentPhase: z.string().optional(),
+        nextStep: z.string().optional(),
+        blocker: z.string().optional(),
+        description: z.string().optional(),
+      }),
+    },
+    async (args) => {
+      try {
+        const project = upsertProject(db, args);
+        return okResult(`Saved project "${project.name}" (${project.status}, ${project.priority}).`, { project });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_log_decision',
+    {
+      title: 'Log Project Decision',
+      description: 'Record an architectural or planning decision, rationale, and rejected alternatives for a project.',
+      inputSchema: z.object({
+        projectId: z.string().describe('Project ID (e.g., polaris, animerpg).'),
+        decision: z.string().min(1),
+        rationale: z.string().optional(),
+        rejectedAlternatives: z.string().optional(),
+      }),
+    },
+    async (args) => {
+      try {
+        const entry = logProjectDecision(db, args);
+        return okResult(`Logged decision #${entry.id} for project "${entry.projectId}".`, { decision: entry });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  // Task tools
+  server.registerTool(
+    'polaris_list_tasks',
+    {
+      title: 'List Tasks & Deadlines',
+      description: 'List personal, project, and imported Brightspace school deadline tasks.',
+      inputSchema: z.object({
+        status: z.enum(['todo', 'in_progress', 'blocked', 'done']).optional(),
+        priority: z.enum(['P1', 'P2', 'P3']).optional(),
+        projectId: z.string().optional(),
+        courseBlock: z.string().optional(),
+        includeDone: z.boolean().optional(),
+        limit: z.number().int().min(1).max(300).optional(),
+      }),
+    },
+    async (args = {}) => {
+      try {
+        const tasks = listTasks(db, args);
+        const lines = tasks
+          .slice(0, 25)
+          .map(
+            (t) =>
+              `- #${t.id} [${t.status}/${t.priority}] ${t.title}${t.dueIso ? ` (Due: ${t.dueIso})` : t.deadlineLabel ? ` (${t.deadlineLabel})` : ''}`,
+          );
+        return okResult(`Tasks (${tasks.length}):\n${lines.join('\n')}`, { tasks });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_upsert_task',
+    {
+      title: 'Create or Update Task',
+      description: 'Create a new task or update an existing task by ID.',
+      inputSchema: z.object({
+        id: z.number().int().optional(),
+        title: z.string().optional(),
+        status: z.enum(['todo', 'in_progress', 'blocked', 'done']).optional(),
+        priority: z.enum(['P1', 'P2', 'P3']).optional(),
+        dueIso: z.string().nullable().optional(),
+        deadlineLabel: z.string().optional(),
+        projectId: z.string().nullable().optional(),
+        courseBlock: z.string().optional(),
+        recurrenceRule: z.enum(['', 'daily', 'weekdays', 'weekly']).optional(),
+        notes: z.string().optional(),
+      }),
+    },
+    async (args) => {
+      try {
+        const task = upsertTask(db, args);
+        return okResult(`Saved task #${task.id}: "${task.title}" [${task.status}/${task.priority}].`, { task });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_complete_task',
+    {
+      title: 'Complete Task',
+      description: 'Mark a task done (and schedule its next instance automatically if recurring).',
+      inputSchema: z.object({
+        id: z.number().int(),
+      }),
+    },
+    async (args) => {
+      try {
+        const res = completeTask(db, args.id);
+        return okResult(
+          `Completed task #${res.completed.id}: "${res.completed.title}"${res.nextRecurringTask ? `. Next recurring task #${res.nextRecurringTask.id} due ${res.nextRecurringTask.dueIso}.` : '.'}`,
+          res,
+        );
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_delete_task',
+    {
+      title: 'Delete Task',
+      description: 'Delete a task by ID.',
+      inputSchema: z.object({
+        id: z.number().int(),
+      }),
+    },
+    async (args) => {
+      try {
+        const res = deleteTask(db, args.id);
+        return okResult(res.deleted ? `Deleted task #${args.id}.` : `Task #${args.id} not found.`, res);
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  // Knowledge Vault & Study Dojo Mastery tools
+  server.registerTool(
+    'polaris_search_notes',
+    {
+      title: 'Search Knowledge Vault',
+      description: 'Search personal Markdown notes in POLARIS using SQLite FTS5 full-text search or filters.',
+      inputSchema: z.object({
+        query: z.string().optional(),
+        tag: z.string().optional(),
+        projectId: z.string().optional(),
+        courseBlock: z.string().optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+      }),
+    },
+    async (args = {}) => {
+      try {
+        const notes = listNotes(db, args);
+        const lines = notes.slice(0, 15).map((n) => `- #${n.id} ${n.title} [${n.tags.join(', ')}]`);
+        return okResult(`Knowledge notes (${notes.length}):\n${lines.join('\n')}`, { notes });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_upsert_note',
+    {
+      title: 'Save Knowledge Note',
+      description: 'Create or update a Markdown note in the POLARIS Knowledge Vault.',
+      inputSchema: z.object({
+        id: z.number().int().optional(),
+        title: z.string().optional(),
+        bodyMd: z.string().optional(),
+        tags: z.array(z.string()).optional(),
+        projectId: z.string().nullable().optional(),
+        courseBlock: z.string().optional(),
+        sourceRef: z.string().optional(),
+      }),
+    },
+    async (args) => {
+      try {
+        const note = upsertNote(db, args);
+        return okResult(`Saved note #${note.id}: "${note.title}".`, { note });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_delete_note',
+    {
+      title: 'Delete Knowledge Note',
+      description: 'Delete a note from the Knowledge Vault by ID.',
+      inputSchema: z.object({
+        id: z.number().int(),
+      }),
+    },
+    async (args) => {
+      try {
+        const res = deleteNote(db, args.id);
+        return okResult(res.deleted ? `Deleted note #${args.id}.` : `Note #${args.id} not found.`, res);
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_list_mastery',
+    {
+      title: 'List Study Dojo Mastery',
+      description: 'List Study Dojo mastery states (Blind Spots, In Repair, Verified) across courses and topics.',
+      inputSchema: z.object({
+        course: z.string().optional(),
+        state: z.enum(['Blind Spots', 'In Repair', 'Verified']).optional(),
+      }),
+    },
+    async (args = {}) => {
+      try {
+        const items = listMastery(db, args);
+        const lines = items.map((m) => `- ${m.topic} (${m.course || 'General'}): ${m.state}`);
+        return okResult(`Study Dojo mastery (${items.length} topics):\n${lines.join('\n')}`, { items });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_upsert_mastery',
+    {
+      title: 'Update Study Dojo Mastery',
+      description:
+        'Update a topic mastery state (Blind Spots, In Repair, Verified). Verified requires concrete evidenceNotes proving independent mastery.',
+      inputSchema: z.object({
+        topic: z.string().min(1),
+        course: z.string().optional(),
+        state: z.enum(['Blind Spots', 'In Repair', 'Verified']),
+        evidenceNotes: z.string().optional(),
+      }),
+    },
+    async (args) => {
+      try {
+        const item = upsertMastery(db, args);
+        return okResult(`Updated mastery for "${item.topic}" -> ${item.state}.`, { item });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  // Sync, Backup & Export tools
+  server.registerTool(
+    'polaris_sync_status',
+    {
+      title: 'Get Sync & Activity Status',
+      description: 'View last refresh timestamps, sync run audit history, errors, backups, and recent POLARIS activity.',
+      inputSchema: z.object({
+        historyLimit: z.number().int().min(1).max(50).optional(),
+      }),
+    },
+    async (args = {}) => {
+      try {
+        const status = getSyncStatus(db, { historyLimit: args.historyLimit ?? 20 });
+        const backups = listBackups(dataDir);
+        const secretStatus = getTimetableUrlStatus(dataDir);
+        return okResult(
+          `Sync runs recorded: ${status.recentRuns.length} | Backups retained: ${backups.length} | Timetable secret configured: ${secretStatus.configured}.`,
+          { ...status, backups, timetableSecret: secretStatus },
+        );
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_backup',
+    {
+      title: 'Create SQLite Backup',
+      description: 'Create an integrity-checked point-in-time SQLite backup (excludes secrets.json) with rolling retention.',
+      inputSchema: z.object({
+        label: z.string().optional(),
+      }),
+    },
+    async (args = {}) => {
+      try {
+        const res = await createBackup(db, dataDir, { label: args.label || '' });
+        logActivity(db, {
+          category: 'system',
+          action: 'backup',
+          summary: `Created verified SQLite backup ${res.filename} (${res.sizeBytes} bytes).`,
+          entityType: 'backup',
+        });
+        return okResult(`Backup created & verified: ${res.filename} (${res.sizeBytes} bytes, ${res.retainedCount} retained).`, res);
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_export_snapshot',
+    {
+      title: 'Export Continuity Snapshot',
+      description: 'Export readable JSON and Markdown snapshots of projects, tasks, decisions, notes, and mastery (excluding secrets).',
+      inputSchema: z.object({}),
+    },
+    async () => {
+      try {
+        const res = exportSnapshot(db, dataDir);
+        return okResult(`Exported snapshot to ${res.mdPath} and ${res.jsonPath}.`, res);
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  // ---- APP-ONLY TOOLS (hidden from the model; callable only by the MCP App UI) ----
+
+  server.registerTool(
+    'polaris_app_set_timetable_url',
+    {
+      title: 'Configure Timetable URL (App Only)',
+      description: 'Save the personal Windesheim iCal URL directly into local owner-only secret storage without exposing it to the LLM.',
+      inputSchema: z.object({
+        url: z.string().min(10),
+      }),
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async (args) => {
+      try {
+        const saved = setTimetableUrl(dataDir, args.url);
+        logActivity(db, {
+          category: 'security',
+          action: 'update_timetable_secret',
+          summary: `Updated Windesheim timetable URL in protected local storage (${saved.host}).`,
+          entityType: 'secret',
+        });
+        return okResult('Timetable URL saved safely to local secret storage.', saved);
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_app_update_event_notes',
+    {
+      title: 'Update Class Prep Notes (App Only)',
+      description: 'Save personal prep notes on a cached timetable event.',
+      inputSchema: z.object({
+        uid: z.string().min(1),
+        notes: z.string(),
+      }),
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async (args) => {
+      try {
+        const res = updateEventPrepNotes(db, args.uid, args.notes);
+        return okResult(res.updated ? 'Saved prep notes.' : 'Event not found.', res);
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_app_get_project',
+    {
+      title: 'Get Project Detail (App Only)',
+      description: 'Fetch a single project including its decision log and docs.',
+      inputSchema: z.object({
+        id: z.string().min(1),
+      }),
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async (args) => {
+      try {
+        const project = getProject(db, args.id);
+        return okResult(project ? `Loaded ${project.name}` : 'Project not found', { project });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  return {
+    server,
+    db,
+    close: async () => {
+      await server.close();
+      db.close();
+    },
+  };
+}
+
+// Run stdio transport when launched directly as a server binary
+const isMain =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isMain) {
+  const { server, db } = createPolarisServer();
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+
+  const shutdown = () => {
+    try {
+      db.close();
+    } catch {
+      // ignore
+    }
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
