@@ -317,15 +317,24 @@ export function createAlieRunner({
     ].join(path.delimiter);
     const mergedPath = process.env.PATH ? `${extraPath}${path.delimiter}${process.env.PATH}` : extraPath;
 
+    const childEnv = {
+      ...process.env,
+      HOME: home,
+      PATH: mergedPath,
+      NO_COLOR: '1',
+    };
+    if (process.platform === 'linux' && typeof process.getuid === 'function') {
+      const uid = process.getuid();
+      if (!childEnv.XDG_RUNTIME_DIR) childEnv.XDG_RUNTIME_DIR = `/run/user/${uid}`;
+      if (!childEnv.DBUS_SESSION_BUS_ADDRESS) {
+        childEnv.DBUS_SESSION_BUS_ADDRESS = `unix:path=/run/user/${uid}/bus`;
+      }
+    }
+
     const proc = spawnImpl(detected.binPath, args, {
       cwd: fs.existsSync(cwd) ? cwd : home,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        HOME: home,
-        PATH: mergedPath,
-        NO_COLOR: '1',
-      },
+      env: childEnv,
       windowsHide: true,
     });
 

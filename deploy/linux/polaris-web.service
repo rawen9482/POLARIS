@@ -8,11 +8,12 @@ Type=simple
 User=__POLARIS_USER__
 WorkingDirectory=__POLARIS_APP_DIR__
 Environment=NODE_ENV=production
+Environment=HOME=/home/__POLARIS_USER__
+Environment=XDG_RUNTIME_DIR=/run/user/__POLARIS_UID__
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/__POLARIS_UID__/bus
 ExecStart=/usr/bin/node __POLARIS_APP_DIR__/src/web/server.mjs --host=127.0.0.1 --port=4310 --data-dir=/var/lib/polaris --auto-sync-hours=4 --daily-backup
 Restart=on-failure
 RestartSec=5
-NoNewPrivileges=true
-PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target

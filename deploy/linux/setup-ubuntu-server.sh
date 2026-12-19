@@ -42,7 +42,9 @@ sudo chown "${RUN_USER}:${RUN_USER}" "${DATA_DIR}"
 chmod 700 "${DATA_DIR}"
 
 echo "[5/6] Installing and starting polaris-web.service..."
+RUN_UID="$(id -u)"
 sed -e "s|__POLARIS_USER__|${RUN_USER}|g" \
+    -e "s|__POLARIS_UID__|${RUN_UID}|g" \
     -e "s|__POLARIS_APP_DIR__|${APP_DIR}|g" \
     "${APP_DIR}/deploy/linux/polaris-web.service" | sudo tee /etc/systemd/system/polaris-web.service >/dev/null
 
