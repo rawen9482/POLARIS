@@ -11,6 +11,15 @@ try {
   // ignore
 }
 
+import {
+  appendAlieMessage,
+  createAlieRunner,
+  createAlieSession,
+  deleteAlieSession,
+  getAlieSession,
+  listAlieSessions,
+  updateAlieSessionConversationId,
+} from '../core/alie-bridge.mjs';
 import { getDefaultSchoolRoots, getDefaultWorkspaceRoot, resolveDataDir } from '../core/config.mjs';
 import { checkIntegrity, createBackup, listBackups, openDatabase } from '../core/db.mjs';
 import {
@@ -22,6 +31,7 @@ import {
 import { scanSchoolDocuments, searchSchoolDocuments } from '../core/school-indexer.mjs';
 import {
   ensureWebApiToken,
+  getKnownSecretValues,
   getTimetableUrlStatus,
   redactSecrets,
   setTimetableUrl,
@@ -177,6 +187,7 @@ export function createPolarisWebServer({
   autoSyncHours = 0,
   dailyBackup = false,
   memoryDb = false,
+  alieRunner = null,
 } = {}) {
   const db = openDatabase(dataDir, { memory: memoryDb });
   const tokenInfo = apiToken
@@ -184,6 +195,12 @@ export function createPolarisWebServer({
     : ensureWebApiToken(dataDir);
   const expectedToken = tokenInfo.token;
   const expectedCookie = signSession(expectedToken);
+
+  const runner =
+    alieRunner ||
+    createAlieRunner({
+      knownSecretsProvider: () => [...getKnownSecretValues(dataDir), expectedToken],
+    });
 
   const webDir = path.dirname(fileURLToPath(import.meta.url));
   const assets = loadStaticWebAssets(webDir);
@@ -248,7 +265,13 @@ export function createPolarisWebServer({
 
       // Public liveness check & auth endpoints
       if (method === 'GET' && pathname === '/api/ping') {
-        return sendJson(res, 200, { ok: true, service: 'polaris-web', authenticated: isAuthenticated(req) });
+        const authed = isAuthenticated(req);
+        return sendJson(res, 200, {
+          ok: true,
+          service: 'polaris-web',
+          authenticated: authed,
+          ...(authed ? { alieAvailable: runner.getStatus().available } : {}),
+        });
       }
 
       if (method === 'POST' && pathname === '/api/auth/login') {
@@ -262,7 +285,7 @@ export function createPolarisWebServer({
           'Set-Cookie',
           `${COOKIE_NAME}=${encodeURIComponent(expectedCookie)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000${secureFlag}`,
         );
-        return sendJson(res, 200, { ok: true });
+        return sendJson(res, 200, { ok: true, alieAvailable: runner.getStatus().available });
       }
 
       if (method === 'POST' && pathname === '/api/auth/logout') {
@@ -488,6 +511,153 @@ export function createPolarisWebServer({
           return sendJson(res, 200, saved);
         }
 
+        // Embedded ALIE Neural Console (powered by local headless `agy -p`)
+        if (method === 'GET' && pathname === '/api/alie/status') {
+          return sendJson(res, 200, runner.getStatus());
+        }
+
+        if (method === 'GET' && pathname === '/api/alie/sessions') {
+          const limit = Number(urlObj.searchParams.get('limit') || 30);
+          return sendJson(res, 200, {
+            ...runner.getStatus(),
+            sessions: listAlieSessions(db, { limit }),
+          });
+        }
+
+        const alieSessionMatch = pathname.match(/^\/api\/alie\/sessions\/([^/]+)$/);
+        if (alieSessionMatch) {
+          const sid = decodeURIComponent(alieSessionMatch[1]);
+          if (method === 'GET') {
+            const session = getAlieSession(db, sid);
+            if (!session) return sendJson(res, 404, { ok: false, error: 'ALIE session not found.' });
+            return sendJson(res, 200, { ...runner.getStatus(), session });
+          }
+          if (method === 'DELETE') {
+            return sendJson(res, 200, deleteAlieSession(db, sid));
+          }
+        }
+
+        if (method === 'POST' && pathname === '/api/alie/cancel') {
+          return sendJson(res, 200, runner.cancel());
+        }
+
+        if (method === 'POST' && pathname === '/api/alie/chat') {
+          const body = await readJsonBody(req);
+          const prompt = String(body.prompt || '').trim();
+          const mode = String(body.mode || 'general');
+          if (!prompt) return sendJson(res, 400, { ok: false, error: 'Prompt cannot be empty.' });
+
+          const st = runner.getStatus();
+          if (!st.available) {
+            return sendJson(res, 503, {
+              ok: false,
+              error: 'Antigravity CLI (agy) is not available on this server host.',
+            });
+          }
+          if (st.busy) {
+            return sendJson(res, 409, {
+              ok: false,
+              error: 'ALIE is already responding to another prompt. Wait a moment or tap Stop.',
+            });
+          }
+
+          let session = body.sessionId ? getAlieSession(db, String(body.sessionId)) : null;
+          if (!session) {
+            session = createAlieSession(db, { title: prompt, mode });
+          }
+          const userMsg = appendAlieMessage(db, {
+            sessionId: session.id,
+            role: 'user',
+            content: prompt,
+          });
+
+          // Stream live Server-Sent Events; keep running even if mobile Safari locks mid-turn
+          setSecurityHeaders(res);
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache, no-transform',
+            Connection: 'keep-alive',
+            'X-Accel-Buffering': 'no',
+          });
+
+          const sendSse = (eventName, payload) => {
+            if (res.writableEnded || res.destroyed) return;
+            res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+          };
+
+          sendSse('session', {
+            sessionId: session.id,
+            title: session.title,
+            mode: session.mode,
+            userMessage: userMsg,
+          });
+
+          const heartbeat = setInterval(() => {
+            if (!res.writableEnded && !res.destroyed) res.write(': ping\n\n');
+          }, 12000);
+
+          try {
+            const result = await runner.runTurn({
+              sessionId: session.id,
+              prompt,
+              conversationId: session.agyConversationId || '',
+              onEvent: (ev) => {
+                if (ev.type === 'init' && ev.conversationId) {
+                  updateAlieSessionConversationId(db, session.id, ev.conversationId);
+                  sendSse('init', { conversationId: ev.conversationId });
+                } else if (ev.type === 'tool') {
+                  sendSse('tool', { toolName: ev.toolName, state: ev.state });
+                } else if (ev.type === 'delta') {
+                  sendSse('delta', { text: ev.text });
+                }
+              },
+            });
+
+            if (result.conversationId) {
+              updateAlieSessionConversationId(db, session.id, result.conversationId);
+            }
+
+            const savedMsg = appendAlieMessage(db, {
+              sessionId: session.id,
+              role: result.ok ? 'assistant' : 'error',
+              content: result.ok
+                ? result.response || '(Empty response)'
+                : result.response
+                  ? `${result.response}\n\n[${result.error || 'Stopped'}]`
+                  : result.error || 'ALIE could not complete the request.',
+              tools: result.tools,
+              durationSeconds: result.durationSeconds,
+            });
+
+            sendSse('done', {
+              ok: result.ok,
+              status: result.status,
+              sessionId: session.id,
+              conversationId: result.conversationId,
+              message: savedMsg,
+              error: result.error || '',
+            });
+          } catch (err) {
+            const safeErr = redactSecrets(err?.message || String(err), [expectedToken]);
+            const savedErr = appendAlieMessage(db, {
+              sessionId: session.id,
+              role: 'error',
+              content: safeErr,
+            });
+            sendSse('done', {
+              ok: false,
+              status: 'ERROR',
+              sessionId: session.id,
+              message: savedErr,
+              error: safeErr,
+            });
+          } finally {
+            clearInterval(heartbeat);
+            if (!res.writableEnded && !res.destroyed) res.end();
+          }
+          return;
+        }
+
         return sendJson(res, 404, { ok: false, error: `Unknown API route: ${method} ${pathname}` });
       }
 
@@ -529,6 +699,7 @@ export function createPolarisWebServer({
         });
       }),
     close: async () => {
+      runner.cancel();
       for (const t of timers) clearInterval(t);
       await new Promise((resolve) => server.close(() => resolve()));
       db.close();

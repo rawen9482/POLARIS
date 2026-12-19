@@ -35,13 +35,85 @@ async function api(path, { method = 'GET', query = null, body = null } = {}) {
 const bridge = {
   requiresAuth: true,
   canMessageAlie: false,
+  hasEmbeddedAlie: false,
   canAttachContext: false,
   canOpenFile: false,
   canLogout: true,
   modeLabel: 'WEB // PWA',
 
-  login: (token) => api('/api/auth/login', { method: 'POST', body: { token } }),
-  logout: () => api('/api/auth/logout', { method: 'POST' }),
+  async login(token) {
+    const res = await api('/api/auth/login', { method: 'POST', body: { token } });
+    const hasAlie = Boolean(res?.alieAvailable);
+    bridge.hasEmbeddedAlie = hasAlie;
+    bridge.canMessageAlie = hasAlie;
+    return res;
+  },
+  async logout() {
+    bridge.hasEmbeddedAlie = false;
+    bridge.canMessageAlie = false;
+    return api('/api/auth/logout', { method: 'POST' });
+  },
+
+  getAlieStatus: () => api('/api/alie/status'),
+  listAlieSessions: () => api('/api/alie/sessions'),
+  getAlieSession: (id) => api(`/api/alie/sessions/${encodeURIComponent(id)}`),
+  deleteAlieSession: (id) => api(`/api/alie/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  cancelAlieTurn: () => api('/api/alie/cancel', { method: 'POST' }),
+
+  async streamAlieChat({ sessionId = null, prompt, mode = 'general', onEvent = () => {} }) {
+    const resp = await fetch('/api/alie/chat', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      body: JSON.stringify({ sessionId, prompt, mode }),
+    });
+
+    if (resp.status === 401) {
+      if (uiRef) uiRef.setAuthState({ authenticated: false, checkingAuth: false });
+      throw new Error('Session expired. Sign in again.');
+    }
+    if (!resp.ok) {
+      const data = await resp.json().catch(() => ({}));
+      throw new Error(data.error || `ALIE request failed (HTTP ${resp.status})`);
+    }
+    if (!resp.body || typeof resp.body.getReader !== 'function') {
+      throw new Error('Streaming is not supported by this browser.');
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    let donePayload = null;
+
+    const flushFrame = (frame) => {
+      if (!frame.trim() || frame.trim().startsWith(':')) return;
+      let eventName = 'message';
+      const dataLines = [];
+      for (const line of frame.split(/\r?\n/)) {
+        if (line.startsWith('event:')) eventName = line.slice(6).trim();
+        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+      }
+      if (dataLines.length === 0) return;
+      try {
+        const payload = JSON.parse(dataLines.join('\n'));
+        onEvent(eventName, payload);
+        if (eventName === 'done') donePayload = payload;
+      } catch {
+        // ignore malformed chunk
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split(/\r?\n\r?\n/);
+      buffer = parts.pop() || '';
+      for (const frame of parts) flushFrame(frame);
+    }
+    if (buffer.trim()) flushFrame(buffer);
+    return donePayload;
+  },
 
   getDashboard: (tab) => api('/api/dashboard', { query: { tab } }),
   getSchedule: (query) => api('/api/schedule', { query }),
@@ -83,6 +155,9 @@ async function boot() {
   try {
     const res = await fetch('/api/ping', { credentials: 'same-origin' });
     const data = await res.json();
+    const hasAlie = Boolean(data.authenticated && data.alieAvailable);
+    bridge.hasEmbeddedAlie = hasAlie;
+    bridge.canMessageAlie = hasAlie;
     ui.setAuthState({ authenticated: Boolean(data.authenticated), checkingAuth: false });
     if (data.authenticated) {
       await ui.loadTabData('home');

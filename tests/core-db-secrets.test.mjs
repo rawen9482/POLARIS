@@ -20,23 +20,29 @@ function makeTempDir() {
 
 test('SQLite migrations are idempotent, enable WAL + FK, and pass integrity check', () => {
   const dir = makeTempDir();
+  let db1 = null;
+  let db2 = null;
   try {
-    const db1 = openDatabase(dir);
+    db1 = openDatabase(dir);
     assert.equal(checkIntegrity(db1).ok, true);
     const fk = db1.prepare('PRAGMA foreign_keys').get();
     assert.equal(fk.foreign_keys, 1);
     const mode = db1.prepare('PRAGMA journal_mode').get();
     assert.equal(mode.journal_mode.toLowerCase(), 'wal');
     const migs = db1.prepare('SELECT name FROM schema_migrations ORDER BY name').all();
-    assert.equal(migs.length, 3);
+    assert.equal(migs.length, 4);
     db1.close();
+    db1 = null;
 
     // Re-open should be cleanly idempotent
-    const db2 = openDatabase(dir);
+    db2 = openDatabase(dir);
     assert.equal(checkIntegrity(db2).ok, true);
-    assert.equal(db2.prepare('SELECT COUNT(*) as c FROM schema_migrations').get().c, 3);
+    assert.equal(db2.prepare('SELECT COUNT(*) as c FROM schema_migrations').get().c, 4);
     db2.close();
+    db2 = null;
   } finally {
+    if (db1) db1.close();
+    if (db2) db2.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

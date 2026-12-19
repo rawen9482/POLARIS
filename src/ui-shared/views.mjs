@@ -10,6 +10,92 @@ export function esc(val) {
     .replace(/"/g, '&quot;');
 }
 
+function renderInlineMd(escapedLine) {
+  return escapedLine
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+}
+
+export function renderSafeMarkdown(raw) {
+  const src = String(raw || '').replace(/\r\n/g, '\n');
+  if (!src.trim()) return '';
+
+  // Split around fenced code blocks first so code never gets parsed as prose
+  const parts = src.split(/(```[\s\S]*?```)/g);
+  const out = [];
+
+  for (const part of parts) {
+    if (part.startsWith('```') && part.endsWith('```')) {
+      const inner = part.slice(3, -3).replace(/^[a-zA-Z0-9_+-]*\n/, '');
+      out.push(`<pre><code>${esc(inner)}</code></pre>`);
+      continue;
+    }
+
+    const lines = part.split('\n');
+    let listType = null; // 'ul' | 'ol'
+    let para = [];
+
+    const flushPara = () => {
+      if (para.length > 0) {
+        out.push(`<p>${para.join('<br/>')}</p>`);
+        para = [];
+      }
+    };
+    const closeList = () => {
+      if (listType) {
+        out.push(`</${listType}>`);
+        listType = null;
+      }
+    };
+
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) {
+        flushPara();
+        closeList();
+        continue;
+      }
+      const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+      if (hMatch) {
+        flushPara();
+        closeList();
+        const tag = hMatch[1].length <= 2 ? 'h3' : 'h4';
+        out.push(`<${tag}>${renderInlineMd(esc(hMatch[2]))}</${tag}>`);
+        continue;
+      }
+      const ulMatch = trimmed.match(/^[-*•]\s+(.+)$/);
+      if (ulMatch) {
+        flushPara();
+        if (listType !== 'ul') {
+          closeList();
+          listType = 'ul';
+          out.push('<ul>');
+        }
+        out.push(`<li>${renderInlineMd(esc(ulMatch[1]))}</li>`);
+        continue;
+      }
+      const olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+      if (olMatch) {
+        flushPara();
+        if (listType !== 'ol') {
+          closeList();
+          listType = 'ol';
+          out.push('<ol>');
+        }
+        out.push(`<li>${renderInlineMd(esc(olMatch[1]))}</li>`);
+        continue;
+      }
+      closeList();
+      para.push(renderInlineMd(esc(trimmed)));
+    }
+    flushPara();
+    closeList();
+  }
+
+  return out.join('');
+}
+
 function getAmsterdamGreeting() {
   const h = Number(
     new Intl.DateTimeFormat('en-GB', {
@@ -153,6 +239,13 @@ export function createPolarisApp({ root, bridge }) {
     showMasteryForm: false,
     mastery: [],
     syncStatus: null,
+
+    alieSessions: [],
+    alieActiveSession: null,
+    alieStreaming: false,
+    alieStreamText: '',
+    alieStreamTools: [],
+    alieDraft: '',
   };
 
   function renderToastLayer() {
@@ -264,13 +357,168 @@ export function createPolarisApp({ root, bridge }) {
         state.mastery = masteryRes.items || [];
       } else if (tab === 'sync') {
         state.syncStatus = await bridge.getSyncStatus({ historyLimit: 20 });
+      } else if (tab === 'alie' && bridge.hasEmbeddedAlie) {
+        const res = await bridge.listAlieSessions();
+        state.alieSessions = res.sessions || [];
+        const targetId = state.alieActiveSession?.id || state.alieSessions[0]?.id || null;
+        if (targetId) {
+          const full = await bridge.getAlieSession(targetId).catch(() => null);
+          state.alieActiveSession = full?.session || null;
+        }
       }
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
       state.loading = false;
       render();
+      if (tab === 'alie') scrollAlieToBottom();
     }
+  }
+
+  function scrollAlieToBottom() {
+    const box = document.getElementById('alie-msg-scroll');
+    if (box) box.scrollTop = box.scrollHeight;
+  }
+
+  function updateAlieStreamDom() {
+    const bodyEl = document.getElementById('alie-stream-body');
+    if (bodyEl) {
+      bodyEl.innerHTML = state.alieStreamText
+        ? `${renderSafeMarkdown(state.alieStreamText)}<span class="alie-cursor"></span>`
+        : `<span class="band-meta">THINKING &amp; CHECKING POLARIS CONTEXT...</span><span class="alie-cursor"></span>`;
+    }
+    const toolsEl = document.getElementById('alie-stream-tools');
+    if (toolsEl && state.alieStreamTools.length > 0) {
+      toolsEl.innerHTML = state.alieStreamTools
+        .map((t) => `<span class="tag tag-info">${esc(t)}</span>`)
+        .join('');
+    }
+    scrollAlieToBottom();
+  }
+
+  async function sendEmbeddedAliePrompt(rawPrompt, { newSession = false, mode = 'general' } = {}) {
+    const prompt = String(rawPrompt || '').trim();
+    if (!prompt || !bridge.hasEmbeddedAlie) return;
+    if (state.alieStreaming) {
+      showToast('ALIE is already responding. Wait a moment or tap Stop.', 'info');
+      return;
+    }
+
+    state.tab = 'alie';
+    state.alieDraft = '';
+    if (newSession) {
+      state.alieActiveSession = null;
+    }
+
+    const existingId = state.alieActiveSession?.id || null;
+    if (!state.alieActiveSession) {
+      state.alieActiveSession = {
+        id: '',
+        title: prompt.slice(0, 72),
+        mode,
+        agyConversationId: '',
+        messages: [],
+      };
+    }
+
+    state.alieActiveSession.messages.push({
+      id: Date.now(),
+      role: 'user',
+      content: prompt,
+      tools: [],
+      createdAt: new Date().toISOString(),
+    });
+    state.alieStreaming = true;
+    state.alieStreamText = '';
+    state.alieStreamTools = [];
+    render();
+    scrollAlieToBottom();
+
+    let activeSessionId = existingId;
+    try {
+      const done = await bridge.streamAlieChat({
+        sessionId: existingId,
+        prompt,
+        mode,
+        onEvent: (eventName, payload) => {
+          if (eventName === 'session' && payload.sessionId) {
+            activeSessionId = payload.sessionId;
+            if (state.alieActiveSession) {
+              state.alieActiveSession.id = payload.sessionId;
+              state.alieActiveSession.title = payload.title || state.alieActiveSession.title;
+            }
+          } else if (eventName === 'tool' && payload.toolName) {
+            if (!state.alieStreamTools.includes(payload.toolName)) {
+              state.alieStreamTools.push(payload.toolName);
+              updateAlieStreamDom();
+            }
+          } else if (eventName === 'delta' && payload.text) {
+            state.alieStreamText += payload.text;
+            updateAlieStreamDom();
+          }
+        },
+      });
+
+      if (done?.sessionId) activeSessionId = done.sessionId;
+      if (done?.message && state.alieActiveSession) {
+        state.alieActiveSession.messages.push(done.message);
+      } else if (state.alieStreamText && state.alieActiveSession) {
+        state.alieActiveSession.messages.push({
+          id: Date.now() + 1,
+          role: 'assistant',
+          content: state.alieStreamText,
+          tools: [...state.alieStreamTools],
+          createdAt: new Date().toISOString(),
+        });
+      }
+      const listRes = await bridge.listAlieSessions().catch(() => null);
+      if (listRes?.sessions) state.alieSessions = listRes.sessions;
+    } catch (err) {
+      // If mobile Safari paused the connection mid-turn, poll server until saved response arrives
+      let recovered = false;
+      if (activeSessionId) {
+        showToast('Reconnecting to POLARIS server...', 'info');
+        for (let attempt = 0; attempt < 30; attempt += 1) {
+          await new Promise((r) => setTimeout(r, 2000));
+          const check = await bridge.getAlieSession(activeSessionId).catch(() => null);
+          if (check?.session && !check.busy) {
+            state.alieActiveSession = check.session;
+            recovered = true;
+            break;
+          }
+        }
+      }
+      if (!recovered) {
+        showToast(err.message, 'error');
+        if (state.alieActiveSession) {
+          state.alieActiveSession.messages.push({
+            id: Date.now() + 2,
+            role: 'error',
+            content: err.message,
+            tools: [],
+            createdAt: new Date().toISOString(),
+          });
+        }
+      }
+      const listRes = await bridge.listAlieSessions().catch(() => null);
+      if (listRes?.sessions) state.alieSessions = listRes.sessions;
+    } finally {
+      state.alieStreaming = false;
+      state.alieStreamText = '';
+      state.alieStreamTools = [];
+      render();
+      scrollAlieToBottom();
+    }
+  }
+
+  async function dispatchAliePrompt(prompt, { mode = 'general', newSession = false } = {}) {
+    if (bridge.hasEmbeddedAlie) {
+      return sendEmbeddedAliePrompt(prompt, { newSession, mode });
+    }
+    if (bridge.askAlie) {
+      return bridge.askAlie(prompt, showToast);
+    }
+    showToast('ALIE chat is not available on this surface.', 'info');
   }
 
   async function executeCommandInput(raw) {
@@ -328,6 +576,12 @@ export function createPolarisApp({ root, bridge }) {
       }
     }
 
+    if (lower === '/alie' && bridge.hasEmbeddedAlie) {
+      state.tab = 'alie';
+      state.cmdResults = null;
+      return loadTabData('alie');
+    }
+
     // Search command or fallback unified search when ALIE messaging isn't present on surface
     if (lower.startsWith('/search ') || !bridge.canMessageAlie) {
       const q = lower.startsWith('/search ') ? cmd.slice(8).trim() : cmd;
@@ -345,8 +599,8 @@ export function createPolarisApp({ root, bridge }) {
       return;
     }
 
-    // In Antigravity side-pane: dispatch natural language directly to ALIE
-    await bridge.askAlie(cmd, showToast);
+    // Dispatch natural language directly to ALIE (embedded server console or Antigravity side-pane)
+    await dispatchAliePrompt(cmd, { newSession: true, mode: 'general' });
   }
 
   function renderOrbitHome() {
@@ -1213,6 +1467,136 @@ export function createPolarisApp({ root, bridge }) {
     `;
   }
 
+  function renderAlieConsole() {
+    const active = state.alieActiveSession;
+    const msgs = active?.messages || [];
+
+    return `
+      <div class="alie-shell">
+        <aside class="alie-rail">
+          <div class="band-header">
+            <span class="band-kicker">${icon('spark', { size: 13 })} ALIE THREADS</span>
+            <button class="btn btn-sm btn-primary" data-action="alie-new-session" ${state.alieStreaming ? 'disabled' : ''}>${icon('plus', { size: 12 })} New</button>
+          </div>
+          <div class="alie-session-list">
+            ${
+              state.alieSessions.length === 0
+                ? `<div class="band-meta" style="padding:10px 4px;">No saved conversations yet.</div>`
+                : state.alieSessions
+                    .map(
+                      (s) => `
+                <div class="alie-session-row ${active?.id === s.id ? 'active' : ''}">
+                  <button class="alie-session-pick" data-action="alie-pick-session" data-id="${esc(s.id)}">
+                    <span class="alie-session-title">${esc(s.title)}</span>
+                    <span class="alie-session-meta">${s.messageCount} msgs &middot; ${esc(formatDateTime(s.updatedAt))}</span>
+                  </button>
+                  <button class="btn btn-sm btn-ghost" data-action="alie-delete-session" data-id="${esc(s.id)}" data-title="${esc(s.title)}" aria-label="Delete thread">${icon('trash', { size: 12 })}</button>
+                </div>`,
+                    )
+                    .join('')
+            }
+          </div>
+        </aside>
+
+        <section class="alie-main">
+          <div class="alie-header">
+            <div>
+              <div class="band-kicker">${icon('spark', { size: 13 })} ALIE // NEURAL LINK</div>
+              <div class="band-meta">${esc(active?.title || 'Ready on polaris-server · Linked to live POLARIS database')}</div>
+            </div>
+            <div class="stream-actions">
+              <button class="btn btn-sm" data-action="alie-new-session" ${state.alieStreaming ? 'disabled' : ''}>${icon('plus', { size: 12 })} New Thread</button>
+            </div>
+          </div>
+
+          <div class="alie-mobile-sessions">
+            <select id="alie-mobile-select" class="grow" aria-label="Switch ALIE thread" ${state.alieStreaming ? 'disabled' : ''}>
+              <option value="">+ New Thread</option>
+              ${state.alieSessions
+                .map(
+                  (s) =>
+                    `<option value="${esc(s.id)}" ${active?.id === s.id ? 'selected' : ''}>${esc(s.title.slice(0, 42))} (${s.messageCount})</option>`,
+                )
+                .join('')}
+            </select>
+            ${
+              active?.id
+                ? `<button class="btn btn-sm btn-ghost" data-action="alie-delete-session" data-id="${esc(active.id)}" data-title="${esc(active.title)}" aria-label="Delete thread">${icon('trash', { size: 13 })}</button>`
+                : ''
+            }
+          </div>
+
+          <div id="alie-msg-scroll" class="alie-messages">
+            ${
+              msgs.length === 0 && !state.alieStreaming
+                ? `
+              <div class="alie-empty">
+                <h2>ALIE ONLINE // POLARIS</h2>
+                <p>Connected directly to your live Windesheim timetable, KM1–KM5 scores, 470 school docs, Python M0–M10 curriculum, and Study Dojo mastery tracker.</p>
+                <div class="cmd-chips">
+                  <button class="cmd-chip" data-action="alie-quick-prompt" data-mode="briefing" data-prompt="ALIE, give me a concise POLARIS briefing: active Datapunt focus, upcoming post-holiday Windesheim classes, Python progress, and the single highest-value next step.">${icon('spark', { size: 11 })} Daily Briefing</button>
+                  <button class="cmd-chip" data-action="alie-quick-prompt" data-mode="dojo" data-prompt="ALIE, start an AI Study Dojo session on DP23 (TO & Testplan). Check my POLARIS mastery status and school docs first.">${icon('target', { size: 11 })} Study Dojo: DP23</button>
+                  <button class="cmd-chip" data-action="alie-quick-prompt" data-mode="dojo" data-prompt="ALIE, start a Study Dojo diagnostic on Python M1–M2 (Variables, Strings, Lists & Loops) from Python Crash Course.">${icon('book', { size: 11 })} Python M1–M2</button>
+                  <button class="cmd-chip" data-action="alie-quick-prompt" data-mode="dojo" data-prompt="ALIE, review my KM5 competency results in POLARIS and suggest a focused Study Dojo drill for my weakest axis.">${icon('award', { size: 11 })} KM5 Weakness Drill</button>
+                </div>
+              </div>`
+                : `
+              ${msgs
+                .map(
+                  (m) => `
+                <article class="alie-msg is-${esc(m.role)}">
+                  <div class="alie-msg-head">
+                    <strong>${m.role === 'user' ? 'YOU' : m.role === 'error' ? 'SYSTEM' : 'ALIE'}</strong>
+                    <span>${m.durationSeconds ? `${m.durationSeconds.toFixed(1)}s &middot; ` : ''}${esc(formatDateTime(m.createdAt))}</span>
+                  </div>
+                  ${
+                    m.tools && m.tools.length > 0
+                      ? `<div class="alie-tools-row">${m.tools.map((t) => `<span class="tag tag-info">${esc(t)}</span>`).join('')}</div>`
+                      : ''
+                  }
+                  <div class="alie-md">${m.role === 'user' ? `<p>${esc(m.content).replace(/\n/g, '<br/>')}</p>` : renderSafeMarkdown(m.content)}</div>
+                </article>`,
+                )
+                .join('')}
+              ${
+                state.alieStreaming
+                  ? `
+                <article class="alie-msg is-assistant">
+                  <div class="alie-msg-head">
+                    <strong>ALIE // STREAMING</strong>
+                    <span>LIVE</span>
+                  </div>
+                  <div id="alie-stream-tools" class="alie-tools-row">
+                    ${state.alieStreamTools.map((t) => `<span class="tag tag-info">${esc(t)}</span>`).join('')}
+                  </div>
+                  <div id="alie-stream-body" class="alie-md">
+                    ${
+                      state.alieStreamText
+                        ? `${renderSafeMarkdown(state.alieStreamText)}<span class="alie-cursor"></span>`
+                        : `<span class="band-meta">THINKING &amp; CHECKING POLARIS CONTEXT...</span><span class="alie-cursor"></span>`
+                    }
+                  </div>
+                </article>`
+                  : ''
+              }`
+            }
+          </div>
+
+          <div class="alie-composer">
+            <div class="alie-composer-row">
+              <textarea id="alie-chat-input" placeholder="Message ALIE (Study Dojo, DP23 prep, Python, schedule, tasks)..." ${state.alieStreaming ? 'disabled' : ''}>${esc(state.alieDraft)}</textarea>
+              ${
+                state.alieStreaming
+                  ? `<button class="btn btn-danger" style="min-height:44px;" data-action="alie-stop">${icon('close', { size: 13 })} Stop</button>`
+                  : `<button class="btn btn-primary" style="min-height:44px;" data-action="alie-send">${icon('arrowRight', { size: 14 })} Send</button>`
+              }
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
   function renderLoginGate() {
     return `
       <div class="login-gate">
@@ -1316,6 +1700,7 @@ export function createPolarisApp({ root, bridge }) {
     else if (state.tab === 'projects') stageBody = renderExecutionMonolith();
     else if (state.tab === 'vault') stageBody = renderVaultMonolith();
     else if (state.tab === 'sync') stageBody = renderTelemetryMonolith();
+    else if (state.tab === 'alie') stageBody = renderAlieConsole();
 
     root.innerHTML = `
       <div class="os-frame">
@@ -1342,6 +1727,11 @@ export function createPolarisApp({ root, bridge }) {
           <div class="strip-right">
             <span class="live-clock-text" id="liveAmsterdamClock">${esc(getAmsterdamClock())}</span>
             <span class="live-status-pill"><span class="pulse-dot ${dotCls}"></span>${statusText}</span>
+            ${
+              bridge.hasEmbeddedAlie
+                ? `<button class="alie-launch-btn ${state.tab === 'alie' ? 'active' : ''}" data-action="go-tab" data-tab="alie" title="Open ALIE Neural Console">${icon('spark', { size: 12 })} ALIE</button>`
+                : ''
+            }
             <button class="btn btn-sm btn-ghost" data-action="refresh" ${state.loading ? 'disabled' : ''} title="Refresh data" aria-label="Refresh">${icon('sync', { size: 13 })}</button>
           </div>
         </header>
@@ -1632,16 +2022,52 @@ export function createPolarisApp({ root, bridge }) {
         const res = await bridge.exportSnapshot();
         showToast(`Exported snapshot (${res.counts.tasks} tasks, ${res.counts.notes} notes).`, 'ok');
         await loadTabData('sync');
-      } else if (action === 'ask-briefing' && bridge.askAlie) {
-        await bridge.askAlie(
+      } else if (action === 'ask-briefing') {
+        await dispatchAliePrompt(
           'ALIE, give me a concise POLARIS briefing: active Datapunt focus, upcoming post-holiday Windesheim classes, Python progress, and the single highest-value next step.',
-          showToast,
+          { newSession: true, mode: 'briefing' },
         );
-      } else if (action === 'ask-dojo' && bridge.askAlie) {
-        await bridge.askAlie(
+      } else if (action === 'ask-dojo') {
+        await dispatchAliePrompt(
           `ALIE, start an AI Study Dojo session on "${btn.dataset.topic}". Check my POLARIS mastery status and relevant school materials first.`,
-          showToast,
+          { newSession: true, mode: 'dojo' },
         );
+      } else if (action === 'alie-new-session') {
+        state.alieActiveSession = null;
+        state.alieDraft = '';
+        render();
+        document.getElementById('alie-chat-input')?.focus();
+      } else if (action === 'alie-pick-session') {
+        const res = await bridge.getAlieSession(btn.dataset.id);
+        state.alieActiveSession = res.session || null;
+        render();
+        scrollAlieToBottom();
+      } else if (action === 'alie-delete-session') {
+        const sid = btn.dataset.id;
+        const title = btn.dataset.title || 'this thread';
+        openConfirm({
+          title: 'Delete ALIE Thread',
+          desc: `Remove "${title}" from POLARIS history?`,
+          confirmLabel: 'Delete',
+          danger: true,
+          onConfirm: async () => {
+            await bridge.deleteAlieSession(sid);
+            if (state.alieActiveSession?.id === sid) state.alieActiveSession = null;
+            showToast('Deleted thread.', 'ok');
+            await loadTabData('alie');
+          },
+        });
+      } else if (action === 'alie-send') {
+        const val = document.getElementById('alie-chat-input')?.value || state.alieDraft;
+        await sendEmbeddedAliePrompt(val, { newSession: !state.alieActiveSession?.id });
+      } else if (action === 'alie-stop') {
+        await bridge.cancelAlieTurn();
+        showToast('Stopping ALIE...', 'info');
+      } else if (action === 'alie-quick-prompt') {
+        await sendEmbeddedAliePrompt(btn.dataset.prompt, {
+          newSession: true,
+          mode: btn.dataset.mode || 'general',
+        });
       } else if (action === 'attach-project' && bridge.attachContext) {
         const res = await bridge.getProject(btn.dataset.id);
         if (res.project) {
@@ -1661,6 +2087,8 @@ export function createPolarisApp({ root, bridge }) {
   root.addEventListener('input', (e) => {
     if (e.target.id === 'home-cmd-input') {
       state.cmdInput = e.target.value;
+    } else if (e.target.id === 'alie-chat-input') {
+      state.alieDraft = e.target.value;
     }
   });
 
@@ -1680,6 +2108,17 @@ export function createPolarisApp({ root, bridge }) {
     } else if (e.target.id === 'results-block-filter') {
       state.resultsBlockFilter = e.target.value;
       render();
+    } else if (e.target.id === 'alie-mobile-select') {
+      const sid = e.target.value;
+      if (!sid) {
+        state.alieActiveSession = null;
+        render();
+      } else {
+        const res = await bridge.getAlieSession(sid);
+        state.alieActiveSession = res.session || null;
+        render();
+        scrollAlieToBottom();
+      }
     }
   });
 
@@ -1701,6 +2140,9 @@ export function createPolarisApp({ root, bridge }) {
       } else if (e.target.id === 'home-cmd-input') {
         e.preventDefault();
         await executeCommandInput(e.target.value);
+      } else if (e.target.id === 'alie-chat-input' && !e.shiftKey) {
+        e.preventDefault();
+        await sendEmbeddedAliePrompt(e.target.value, { newSession: !state.alieActiveSession?.id });
       } else if (e.target.id === 'school-search-input') {
         e.preventDefault();
         state.schoolFilter.query = e.target.value;
