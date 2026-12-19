@@ -7,6 +7,7 @@ import test from 'node:test';
 import { openDatabase } from '../src/core/db.mjs';
 import { setTimetableUrl } from '../src/core/secrets.mjs';
 import {
+  deleteProject,
   discoverWorkspaceProjects,
   getProject,
   logProjectDecision,
@@ -20,6 +21,7 @@ import {
   upsertMastery,
   upsertNote,
 } from '../src/core/services/vault.mjs';
+import { listSchoolResults, upsertSchoolResult } from '../src/core/services/results.mjs';
 
 test('projects discovery seeds folders without clobbering user updates and logs decisions', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'polaris-test-proj-'));
@@ -48,6 +50,14 @@ test('projects discovery seeds folders without clobbering user updates and logs 
     assert.equal(proj.priority, 'P1');
     assert.equal(proj.nextStep, 'Build Unity scene');
     assert.equal(proj.decisions.length, 1);
+
+    // Deleting a project adds it to ignored_project_ids so re-discovery won't bring it back
+    const del = deleteProject(db, 'animerpg', { ignoreFutureDiscovery: true });
+    assert.equal(del.deleted, true);
+    assert.equal(getProject(db, 'animerpg'), null);
+    const r2 = discoverWorkspaceProjects(db, { workspaceRoot: ws });
+    assert.equal(r2.added, 0);
+    assert.equal(getProject(db, 'animerpg'), null);
   } finally {
     db.close();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -122,5 +132,34 @@ test('vault FTS5 search, Study Dojo Verified evidence rule, and secret-free snap
   } finally {
     db.close();
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('school results upsert and filter cleanly by category and courseBlock', () => {
+  const db = openDatabase('', { memory: true });
+  try {
+    upsertSchoolResult(db, {
+      code: 'KM5',
+      category: 'kennismeting',
+      courseBlock: 'Kennismeting',
+      title: 'Kennismeting 5',
+      overallStatus: 'Deels in ontwikkeling',
+      scores: { Analyseren: { score: '22 (28)', level: 'Boven niveau' } },
+      sortOrder: 5,
+    });
+    upsertSchoolResult(db, {
+      code: 'DP21',
+      category: 'datapunt',
+      courseBlock: 'Hardware Interfacing',
+      title: 'Basisopstelling',
+      overallStatus: 'Op niveau',
+      notes: 'Both criteria Op niveau',
+      sortOrder: 21,
+    });
+
+    assert.equal(listSchoolResults(db, { category: 'kennismeting' }).length, 1);
+    assert.equal(listSchoolResults(db, { courseBlock: 'Hardware Interfacing' })[0].overallStatus, 'Op niveau');
+  } finally {
+    db.close();
   }
 });

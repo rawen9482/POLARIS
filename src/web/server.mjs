@@ -1,0 +1,569 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { getDefaultSchoolRoots, getDefaultWorkspaceRoot, resolveDataDir } from '../core/config.mjs';
+import { checkIntegrity, createBackup, listBackups, openDatabase } from '../core/db.mjs';
+import {
+  getSchedule,
+  getTodayDateInZone,
+  syncWindesheimTimetable,
+  updateEventPrepNotes,
+} from '../core/ical-sync.mjs';
+import { scanSchoolDocuments, searchSchoolDocuments } from '../core/school-indexer.mjs';
+import {
+  ensureWebApiToken,
+  getTimetableUrlStatus,
+  redactSecrets,
+  setTimetableUrl,
+} from '../core/secrets.mjs';
+import { getHomeDashboard } from '../core/services/dashboard.mjs';
+import {
+  deleteProject,
+  discoverWorkspaceProjects,
+  getProject,
+  listProjects,
+  logProjectDecision,
+  upsertProject,
+} from '../core/services/projects.mjs';
+import { listSchoolResults, upsertSchoolResult } from '../core/services/results.mjs';
+import { completeTask, deleteTask, listTasks, upsertTask } from '../core/services/tasks.mjs';
+import {
+  deleteNote,
+  exportSnapshot,
+  listMastery,
+  listNotes,
+  upsertMastery,
+  upsertNote,
+} from '../core/services/vault.mjs';
+import { getSyncStatus, logActivity } from '../core/sync-log.mjs';
+
+const COOKIE_NAME = 'polaris_session';
+const MAX_BODY_BYTES = 1024 * 1024; // 1 MiB
+
+const PWA_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <rect width="128" height="128" rx="28" fill="#0F141C"/>
+  <circle cx="64" cy="64" r="44" fill="none" stroke="#5AA9FF" stroke-width="6"/>
+  <path d="M64 18 L73 55 L110 64 L73 73 L64 110 L55 73 L18 64 L55 55 Z" fill="#5AA9FF"/>
+  <circle cx="64" cy="64" r="8" fill="#0F141C"/>
+</svg>`;
+
+const WEB_MANIFEST = JSON.stringify(
+  {
+    name: 'POLARIS Command Center',
+    short_name: 'POLARIS',
+    description: 'Personal Command Center for Windesheim HBO-ICT, Python self-study, tasks, and knowledge vault.',
+    start_url: '/',
+    display: 'standalone',
+    background_color: '#0f141c',
+    theme_color: '#0f141c',
+    icons: [
+      {
+        src: '/icon.svg',
+        sizes: 'any',
+        type: 'image/svg+xml',
+        purpose: 'any maskable',
+      },
+    ],
+  },
+  null,
+  2,
+);
+
+function parseCliOption(args, name, fallback = null) {
+  const prefix = `--${name}=`;
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i].startsWith(prefix)) return args[i].slice(prefix.length);
+    if (args[i] === `--${name}` && args[i + 1]) return args[i + 1];
+  }
+  return fallback;
+}
+
+function timingSafeEqualStr(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const ba = Buffer.from(a, 'utf8');
+  const bb = Buffer.from(b, 'utf8');
+  if (ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+function parseCookies(cookieHeader) {
+  const out = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    out[k] = decodeURIComponent(v);
+  }
+  return out;
+}
+
+function signSession(apiToken) {
+  return crypto.createHmac('sha256', apiToken).update('polaris-pwa-session-v1').digest('hex');
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let total = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > MAX_BODY_BYTES) {
+        reject(new Error('Request body exceeds 1 MiB limit.'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8').trim();
+      if (!raw) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        reject(new Error('Invalid JSON request body.'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function setSecurityHeaders(res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;",
+  );
+}
+
+function sendJson(res, status, data) {
+  setSecurityHeaders(res);
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(data));
+}
+
+function loadStaticWebAssets(webDir) {
+  const htmlPath = path.join(webDir, 'public', 'index.html');
+  const cssPath = path.join(webDir, 'public', 'styles.css');
+  const jsPath = path.join(webDir, 'public', 'app.js');
+  return {
+    html: () => fs.readFileSync(htmlPath, 'utf8'),
+    css: () => fs.readFileSync(cssPath, 'utf8'),
+    js: () => fs.readFileSync(jsPath, 'utf8'),
+  };
+}
+
+export function createPolarisWebServer({
+  dataDir = resolveDataDir(),
+  workspaceRoot = getDefaultWorkspaceRoot(),
+  schoolRoots = getDefaultSchoolRoots(workspaceRoot),
+  host = '127.0.0.1',
+  port = 4310,
+  apiToken = null,
+  autoSyncHours = 0,
+  dailyBackup = false,
+  memoryDb = false,
+} = {}) {
+  const db = openDatabase(dataDir, { memory: memoryDb });
+  const tokenInfo = apiToken
+    ? { token: apiToken, created: false }
+    : ensureWebApiToken(dataDir);
+  const expectedToken = tokenInfo.token;
+  const expectedCookie = signSession(expectedToken);
+
+  const webDir = path.dirname(fileURLToPath(import.meta.url));
+  const assets = loadStaticWebAssets(webDir);
+
+  function isAuthenticated(req) {
+    const auth = req.headers.authorization || '';
+    if (auth.startsWith('Bearer ')) {
+      const provided = auth.slice('Bearer '.length).trim();
+      if (timingSafeEqualStr(provided, expectedToken)) return true;
+    }
+    const cookies = parseCookies(req.headers.cookie);
+    if (cookies[COOKIE_NAME] && timingSafeEqualStr(cookies[COOKIE_NAME], expectedCookie)) {
+      return true;
+    }
+    return false;
+  }
+
+  function isHttpsRequest(req) {
+    return (
+      req.headers['x-forwarded-proto'] === 'https' ||
+      Boolean(req.socket?.encrypted)
+    );
+  }
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const urlObj = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
+      const pathname = urlObj.pathname;
+      const method = (req.method || 'GET').toUpperCase();
+
+      // Static PWA assets (no private data exposed)
+      if (method === 'GET' && pathname === '/') {
+        setSecurityHeaders(res);
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(assets.html());
+        return;
+      }
+      if (method === 'GET' && pathname === '/styles.css') {
+        setSecurityHeaders(res);
+        res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' });
+        res.end(assets.css());
+        return;
+      }
+      if (method === 'GET' && pathname === '/app.js') {
+        setSecurityHeaders(res);
+        res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+        res.end(assets.js());
+        return;
+      }
+      if (method === 'GET' && pathname === '/manifest.webmanifest') {
+        setSecurityHeaders(res);
+        res.writeHead(200, { 'Content-Type': 'application/manifest+json; charset=utf-8' });
+        res.end(WEB_MANIFEST);
+        return;
+      }
+      if (method === 'GET' && pathname === '/icon.svg') {
+        setSecurityHeaders(res);
+        res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
+        res.end(PWA_ICON_SVG);
+        return;
+      }
+
+      // Public liveness check & auth endpoints
+      if (method === 'GET' && pathname === '/api/ping') {
+        return sendJson(res, 200, { ok: true, service: 'polaris-web', authenticated: isAuthenticated(req) });
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/login') {
+        const body = await readJsonBody(req);
+        const supplied = String(body.token || '').trim();
+        if (!timingSafeEqualStr(supplied, expectedToken)) {
+          return sendJson(res, 401, { ok: false, error: 'Invalid access token.' });
+        }
+        const secureFlag = isHttpsRequest(req) ? '; Secure' : '';
+        res.setHeader(
+          'Set-Cookie',
+          `${COOKIE_NAME}=${encodeURIComponent(expectedCookie)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000${secureFlag}`,
+        );
+        return sendJson(res, 200, { ok: true });
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/logout') {
+        res.setHeader('Set-Cookie', `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`);
+        return sendJson(res, 200, { ok: true });
+      }
+
+      // Everything under /api/* below requires valid Bearer token or session cookie
+      if (pathname.startsWith('/api/')) {
+        if (!isAuthenticated(req)) {
+          return sendJson(res, 401, { ok: false, error: 'Authentication required.' });
+        }
+
+        // Health
+        if (method === 'GET' && pathname === '/api/health') {
+          const integrity = checkIntegrity(db);
+          const migrations = db.prepare('SELECT name, applied_at FROM schema_migrations ORDER BY name').all();
+          const secretStatus = getTimetableUrlStatus(dataDir);
+          const backups = listBackups(dataDir);
+          const dashboard = getHomeDashboard(db, dataDir);
+          return sendJson(res, 200, {
+            ok: integrity.ok,
+            integrity,
+            migrations,
+            timetableSecret: secretStatus,
+            counts: dashboard.counts,
+            recentBackups: backups.slice(0, 5),
+          });
+        }
+
+        // Dashboard
+        if (method === 'GET' && pathname === '/api/dashboard') {
+          const tab = urlObj.searchParams.get('tab') || 'home';
+          return sendJson(res, 200, { tab, dashboard: getHomeDashboard(db, dataDir) });
+        }
+
+        // Schedule & Timetable
+        if (method === 'GET' && pathname === '/api/schedule') {
+          const fromDate = urlObj.searchParams.get('fromDate') || getTodayDateInZone();
+          const days = Number(urlObj.searchParams.get('days') || 60);
+          const includeHolidays = urlObj.searchParams.get('includeHolidays') === 'true';
+          const includeAllDay = urlObj.searchParams.get('includeAllDay') === 'true' || includeHolidays;
+          const events = getSchedule(db, { fromDate, days, includeAllDay, includeHolidays });
+          return sendJson(res, 200, { fromDate, days, events });
+        }
+
+        if (method === 'POST' && pathname === '/api/sync/timetable') {
+          const result = await syncWindesheimTimetable(db, dataDir);
+          return sendJson(res, 200, result);
+        }
+
+        const prepMatch = pathname.match(/^\/api\/schedule\/([^/]+)\/notes$/);
+        if (method === 'PATCH' && prepMatch) {
+          const body = await readJsonBody(req);
+          const uid = decodeURIComponent(prepMatch[1]);
+          return sendJson(res, 200, updateEventPrepNotes(db, uid, body.notes || ''));
+        }
+
+        // School Docs & Results
+        if (method === 'POST' && pathname === '/api/sync/school-docs') {
+          return sendJson(res, 200, scanSchoolDocuments(db, { roots: schoolRoots }));
+        }
+
+        if (method === 'GET' && pathname === '/api/school/docs') {
+          return sendJson(
+            res,
+            200,
+            searchSchoolDocuments(db, {
+              query: urlObj.searchParams.get('query') || '',
+              courseBlock: urlObj.searchParams.get('courseBlock') || '',
+              rootName: urlObj.searchParams.get('rootName') || '',
+              ext: urlObj.searchParams.get('ext') || '',
+              limit: Number(urlObj.searchParams.get('limit') || 60),
+            }),
+          );
+        }
+
+        if (method === 'GET' && pathname === '/api/school/results') {
+          const results = listSchoolResults(db, {
+            category: urlObj.searchParams.get('category') || '',
+            courseBlock: urlObj.searchParams.get('courseBlock') || '',
+          });
+          return sendJson(res, 200, { results });
+        }
+
+        if (method === 'POST' && pathname === '/api/school/results') {
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, { result: upsertSchoolResult(db, body) });
+        }
+
+        // Projects
+        if (method === 'GET' && pathname === '/api/projects') {
+          const status = urlObj.searchParams.get('status') || '';
+          return sendJson(res, 200, { projects: listProjects(db, { status }) });
+        }
+
+        if (method === 'POST' && pathname === '/api/projects') {
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, { project: upsertProject(db, body) });
+        }
+
+        if (method === 'POST' && pathname === '/api/projects/discover') {
+          const resDisc = discoverWorkspaceProjects(db, { workspaceRoot });
+          return sendJson(res, 200, { ...resDisc, projects: listProjects(db) });
+        }
+
+        const projDetailMatch = pathname.match(/^\/api\/projects\/([^/]+)$/);
+        if (method === 'GET' && projDetailMatch) {
+          const id = decodeURIComponent(projDetailMatch[1]);
+          return sendJson(res, 200, { project: getProject(db, id) });
+        }
+
+        if (method === 'DELETE' && projDetailMatch) {
+          const id = decodeURIComponent(projDetailMatch[1]);
+          const ignore = urlObj.searchParams.get('ignoreFutureDiscovery') !== 'false';
+          return sendJson(res, 200, deleteProject(db, id, { ignoreFutureDiscovery: ignore }));
+        }
+
+        const projDecMatch = pathname.match(/^\/api\/projects\/([^/]+)\/decisions$/);
+        if (method === 'POST' && projDecMatch) {
+          const body = await readJsonBody(req);
+          const projectId = decodeURIComponent(projDecMatch[1]);
+          return sendJson(res, 200, { decision: logProjectDecision(db, { ...body, projectId }) });
+        }
+
+        // Tasks
+        if (method === 'GET' && pathname === '/api/tasks') {
+          const tasks = listTasks(db, {
+            status: urlObj.searchParams.get('status') || '',
+            priority: urlObj.searchParams.get('priority') || '',
+            projectId: urlObj.searchParams.get('projectId') || '',
+            courseBlock: urlObj.searchParams.get('courseBlock') || '',
+            includeDone: urlObj.searchParams.get('includeDone') === 'true',
+            limit: Number(urlObj.searchParams.get('limit') || 120),
+          });
+          return sendJson(res, 200, { tasks });
+        }
+
+        if (method === 'POST' && pathname === '/api/tasks') {
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, { task: upsertTask(db, body) });
+        }
+
+        const taskCompMatch = pathname.match(/^\/api\/tasks\/(\d+)\/complete$/);
+        if (method === 'POST' && taskCompMatch) {
+          return sendJson(res, 200, completeTask(db, Number(taskCompMatch[1])));
+        }
+
+        const taskIdMatch = pathname.match(/^\/api\/tasks\/(\d+)$/);
+        if (method === 'DELETE' && taskIdMatch) {
+          return sendJson(res, 200, deleteTask(db, Number(taskIdMatch[1])));
+        }
+
+        // Knowledge Vault & Study Mastery
+        if (method === 'GET' && pathname === '/api/vault/notes') {
+          const notes = listNotes(db, {
+            query: urlObj.searchParams.get('query') || '',
+            tag: urlObj.searchParams.get('tag') || '',
+            projectId: urlObj.searchParams.get('projectId') || '',
+            courseBlock: urlObj.searchParams.get('courseBlock') || '',
+            limit: Number(urlObj.searchParams.get('limit') || 60),
+          });
+          return sendJson(res, 200, { notes });
+        }
+
+        if (method === 'POST' && pathname === '/api/vault/notes') {
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, { note: upsertNote(db, body) });
+        }
+
+        const noteIdMatch = pathname.match(/^\/api\/vault\/notes\/(\d+)$/);
+        if (method === 'DELETE' && noteIdMatch) {
+          return sendJson(res, 200, deleteNote(db, Number(noteIdMatch[1])));
+        }
+
+        if (method === 'GET' && pathname === '/api/vault/mastery') {
+          const items = listMastery(db, {
+            course: urlObj.searchParams.get('course') || '',
+            state: urlObj.searchParams.get('state') || '',
+          });
+          return sendJson(res, 200, { items });
+        }
+
+        if (method === 'POST' && pathname === '/api/vault/mastery') {
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, { item: upsertMastery(db, body) });
+        }
+
+        // Sync, Backups, Exports & Timetable URL Secret
+        if (method === 'GET' && pathname === '/api/sync/status') {
+          const historyLimit = Number(urlObj.searchParams.get('historyLimit') || 20);
+          const status = getSyncStatus(db, { historyLimit });
+          const backups = listBackups(dataDir);
+          const timetableSecret = getTimetableUrlStatus(dataDir);
+          return sendJson(res, 200, { ...status, backups, timetableSecret });
+        }
+
+        if (method === 'POST' && pathname === '/api/system/backup') {
+          const body = await readJsonBody(req);
+          const result = await createBackup(db, dataDir, { label: body.label || '' });
+          logActivity(db, {
+            category: 'system',
+            action: 'backup',
+            summary: `Created verified SQLite backup ${result.filename} (${result.sizeBytes} bytes).`,
+            entityType: 'backup',
+          });
+          return sendJson(res, 200, result);
+        }
+
+        if (method === 'POST' && pathname === '/api/system/export') {
+          return sendJson(res, 200, exportSnapshot(db, dataDir));
+        }
+
+        if (method === 'POST' && pathname === '/api/system/timetable-url') {
+          const body = await readJsonBody(req);
+          const saved = setTimetableUrl(dataDir, body.url);
+          logActivity(db, {
+            category: 'security',
+            action: 'update_timetable_secret',
+            summary: `Updated Windesheim timetable URL in protected local storage (${saved.host}).`,
+            entityType: 'secret',
+          });
+          return sendJson(res, 200, saved);
+        }
+
+        return sendJson(res, 404, { ok: false, error: `Unknown API route: ${method} ${pathname}` });
+      }
+
+      return sendJson(res, 404, { ok: false, error: 'Not found' });
+    } catch (err) {
+      const safe = redactSecrets(err?.message || String(err), [expectedToken]);
+      return sendJson(res, 400, { ok: false, error: safe });
+    }
+  });
+
+  // Optional 24/7 background tasks for the always-on Ubuntu laptop server
+  const timers = [];
+  if (autoSyncHours > 0) {
+    const ms = Math.max(autoSyncHours, 1) * 3600 * 1000;
+    const t = setInterval(() => {
+      syncWindesheimTimetable(db, dataDir).catch(() => {});
+    }, ms);
+    t.unref();
+    timers.push(t);
+  }
+  if (dailyBackup) {
+    const t = setInterval(() => {
+      createBackup(db, dataDir, { label: 'daily' }).catch(() => {});
+    }, 24 * 3600 * 1000);
+    t.unref();
+    timers.push(t);
+  }
+
+  return {
+    server,
+    db,
+    tokenInfo,
+    start: () =>
+      new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, host, () => {
+          const addr = server.address();
+          resolve({ host: addr.address, port: addr.port, tokenCreated: tokenInfo.created });
+        });
+      }),
+    close: async () => {
+      for (const t of timers) clearInterval(t);
+      await new Promise((resolve) => server.close(() => resolve()));
+      db.close();
+    },
+  };
+}
+
+// Run standalone server when executed directly
+const isMain =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isMain) {
+  const cliArgs = process.argv.slice(2);
+  const dataDir = resolveDataDir(cliArgs);
+  const host = parseCliOption(cliArgs, 'host', process.env.POLARIS_HOST || '127.0.0.1');
+  const port = Number(parseCliOption(cliArgs, 'port', process.env.POLARIS_PORT || '4310'));
+  const autoSyncHours = Number(
+    parseCliOption(cliArgs, 'auto-sync-hours', process.env.POLARIS_AUTO_SYNC_HOURS || '0'),
+  );
+  const dailyBackup = cliArgs.includes('--daily-backup') || process.env.POLARIS_DAILY_BACKUP === 'true';
+
+  const instance = createPolarisWebServer({
+    dataDir,
+    host,
+    port,
+    autoSyncHours,
+    dailyBackup,
+  });
+
+  const info = await instance.start();
+  console.log(`POLARIS Web Server listening on http://${info.host}:${info.port}`);
+  console.log(`Data dir: ${dataDir}`);
+  if (autoSyncHours > 0) console.log(`Scheduled timetable auto-sync: every ${autoSyncHours}h`);
+  if (dailyBackup) console.log('Scheduled daily SQLite backups: enabled');
+  if (info.tokenCreated) {
+    console.log('Generated new API access token in secrets.json (run `node scripts/manage-remote.mjs show-token` locally to retrieve it).');
+  }
+
+  const shutdown = async () => {
+    await instance.close();
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}

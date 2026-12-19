@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -127,20 +128,115 @@ export function getTimetableUrlInternal(dataDir) {
 }
 
 export function getKnownSecretValues(dataDir) {
-  const url = getTimetableUrlInternal(dataDir);
-  if (!url) return [];
-  const list = [url];
-  try {
-    const parsed = new URL(url);
-    for (const [k, v] of parsed.searchParams.entries()) {
-      if (['key', 'token', 'secret'].includes(k.toLowerCase()) && v.length >= 6) {
-        list.push(v);
+  const current = readSecretsObject(dataDir);
+  const list = [];
+  const url = typeof current.windesheim_ical_url === 'string' ? current.windesheim_ical_url.trim() : '';
+  if (url) {
+    list.push(url);
+    try {
+      const parsed = new URL(url);
+      for (const [k, v] of parsed.searchParams.entries()) {
+        if (['key', 'token', 'secret'].includes(k.toLowerCase()) && v.length >= 6) {
+          list.push(v);
+        }
       }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
+  }
+  for (const key of ['web_api_token', 'remote_api_token']) {
+    if (typeof current[key] === 'string' && current[key].length >= 6) {
+      list.push(current[key]);
+    }
   }
   return list;
+}
+
+/**
+ * Ensures a strong server API token exists in owner-only secrets.json for the web server.
+ */
+export function ensureWebApiToken(dataDir) {
+  const current = readSecretsObject(dataDir);
+  if (typeof current.web_api_token === 'string' && current.web_api_token.length >= 24) {
+    return { token: current.web_api_token, created: false };
+  }
+  const token = crypto.randomBytes(24).toString('hex');
+  current.web_api_token = token;
+  current.updated_at = new Date().toISOString();
+  writeSecretsObject(dataDir, current);
+  return { token, created: true };
+}
+
+export function getWebApiTokenInternal(dataDir) {
+  const current = readSecretsObject(dataDir);
+  return typeof current.web_api_token === 'string' && current.web_api_token.trim()
+    ? current.web_api_token.trim()
+    : null;
+}
+
+export function rotateWebApiToken(dataDir) {
+  const current = readSecretsObject(dataDir);
+  const token = crypto.randomBytes(24).toString('hex');
+  current.web_api_token = token;
+  current.updated_at = new Date().toISOString();
+  writeSecretsObject(dataDir, current);
+  return { token };
+}
+
+/**
+ * Configures remote POLARIS server connection (e.g., Ubuntu laptop over Tailscale HTTPS).
+ */
+export function setRemoteServerConfig(dataDir, { url, token }) {
+  if (!url) {
+    const current = readSecretsObject(dataDir);
+    delete current.remote_server_url;
+    delete current.remote_api_token;
+    current.updated_at = new Date().toISOString();
+    writeSecretsObject(dataDir, current);
+    return { configured: false, url: null };
+  }
+  let parsed;
+  try {
+    parsed = new URL(url.trim());
+  } catch {
+    throw new Error('Remote server URL must be a valid URL.');
+  }
+  const isLoopbackHttp =
+    parsed.protocol === 'http:' &&
+    ['127.0.0.1', 'localhost', '::1'].includes(parsed.hostname);
+  if (parsed.protocol !== 'https:' && !isLoopbackHttp) {
+    throw new Error('Remote server URL must use HTTPS (except localhost/127.0.0.1 for local testing).');
+  }
+  if (!token || String(token).trim().length < 16) {
+    throw new Error('Remote API token must be at least 16 characters.');
+  }
+  const cleanUrl = parsed.toString().replace(/\/+$/, '');
+  const current = readSecretsObject(dataDir);
+  current.remote_server_url = cleanUrl;
+  current.remote_api_token = String(token).trim();
+  current.updated_at = new Date().toISOString();
+  writeSecretsObject(dataDir, current);
+  return { configured: true, host: parsed.host, url: cleanUrl };
+}
+
+export function getRemoteServerConfigInternal(dataDir) {
+  const current = readSecretsObject(dataDir);
+  const url = typeof current.remote_server_url === 'string' ? current.remote_server_url.trim() : '';
+  const token = typeof current.remote_api_token === 'string' ? current.remote_api_token.trim() : '';
+  if (!url || !token) return null;
+  return { url: url.replace(/\/+$/, ''), token };
+}
+
+export function getRemoteServerStatus(dataDir) {
+  const cfg = getRemoteServerConfigInternal(dataDir);
+  if (!cfg) return { configured: false, host: null, url: null };
+  let host = null;
+  try {
+    host = new URL(cfg.url).host;
+  } catch {
+    host = 'invalid';
+  }
+  return { configured: true, host, url: cfg.url };
 }
 
 /**

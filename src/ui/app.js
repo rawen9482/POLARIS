@@ -14,6 +14,10 @@ const state = {
   caps: { message: false, updateModelContext: false },
   dashboard: null,
   schedule: [],
+  showHolidays: false,
+  showCompletedDeadlines: false,
+  schoolResults: [],
+  resultsBlockFilter: '',
   schoolDocs: { totalCount: 0, blocks: [], documents: [] },
   schoolFilter: { query: '', courseBlock: '', rootName: '' },
   projects: [],
@@ -134,14 +138,20 @@ async function loadTabData(tab = state.tab) {
       const data = await callTool('polaris_open_dashboard', { tab: 'home' });
       state.dashboard = data.dashboard;
     } else if (tab === 'school') {
-      const [sched, docs, dlTasks] = await Promise.all([
-        callTool('polaris_get_schedule', { days: 21, includeAllDay: true }),
+      const [sched, docs, dlTasks, resList] = await Promise.all([
+        callTool('polaris_get_schedule', {
+          days: 60,
+          includeAllDay: state.showHolidays,
+          includeHolidays: state.showHolidays,
+        }),
         callTool('polaris_search_school_docs', { ...state.schoolFilter, limit: 60 }),
-        callTool('polaris_list_tasks', { includeDone: true, limit: 80 }),
+        callTool('polaris_list_tasks', { includeDone: true, limit: 120 }),
+        callTool('polaris_list_results', {}),
       ]);
       state.schedule = sched.events || [];
       state.schoolDocs = docs;
       state.tasks = dlTasks.tasks || [];
+      state.schoolResults = resList.results || [];
     } else if (tab === 'projects') {
       const [projRes, taskRes] = await Promise.all([
         callTool('polaris_list_projects', {}),
@@ -215,7 +225,11 @@ function renderHome() {
             (t) => `
         <div class="item-row">
           <div class="item-main">
-            <div class="item-title"><span class="pill ${t.priority === 'P1' ? 'pill-danger' : 'pill-info'}">${esc(t.priority)}</span> ${esc(t.title)}</div>
+            <div class="item-title">
+              <span class="pill ${t.priority === 'P1' ? 'pill-danger' : 'pill-info'}">${esc(t.priority)}</span>
+              ${t.status === 'in_progress' ? `<span class="pill pill-warn">In Progress</span>` : ''}
+              ${esc(t.title)}
+            </div>
             <div class="item-meta">
               ${t.dueIso ? `<span>Due: ${esc(formatDateTime(t.dueIso))}</span>` : t.deadlineLabel ? `<span>${esc(t.deadlineLabel)}</span>` : ''}
               ${t.courseBlock ? `<span>${esc(t.courseBlock)}</span>` : ''}
@@ -264,7 +278,7 @@ function renderHome() {
     <div class="grid-2">
       <section class="card">
         <div class="card-header">
-          <h2 class="card-title">Upcoming Windesheim Schedule</h2>
+          <h2 class="card-title">Next Classes &amp; Exams (Holidays Hidden)</h2>
           <button class="btn btn-sm" data-action="sync-timetable">Sync iCal</button>
         </div>
         <div class="list">${classRows}</div>
@@ -291,8 +305,32 @@ function renderHome() {
   `;
 }
 
+function pillClassForLevel(level) {
+  const l = String(level || '').toLowerCase();
+  if (l.includes('boven')) return 'pill-ok';
+  if (l.includes('op niveau') || l === 'done') return 'pill-ok';
+  if (l.includes('deels') || l.includes('ontwikkeling') || l.includes('progress')) return 'pill-warn';
+  if (l.includes('niet gepubliceerd')) return '';
+  return 'pill-info';
+}
+
 function renderSchool() {
-  const schoolDeadlines = state.tasks.filter((t) => t.source === 'brightspace_html');
+  const allSchoolDeadlines = state.tasks.filter(
+    (t) => t.source === 'brightspace_html' || t.source === 'windesheim_results',
+  );
+  const visibleDeadlines = state.showCompletedDeadlines
+    ? allSchoolDeadlines
+    : allSchoolDeadlines.filter((t) => t.status !== 'done');
+  const completedCount = allSchoolDeadlines.filter((t) => t.status === 'done').length;
+
+  const kms = state.schoolResults.filter((r) => r.category === 'kennismeting');
+  const dps = state.schoolResults.filter(
+    (r) =>
+      r.category === 'datapunt' &&
+      (!state.resultsBlockFilter || r.courseBlock === state.resultsBlockFilter),
+  );
+  const resultBlocks = [...new Set(state.schoolResults.filter((r) => r.category === 'datapunt').map((r) => r.courseBlock))];
+
   const blockOptions = (state.schoolDocs.blocks || [])
     .map(
       (b) =>
@@ -304,13 +342,16 @@ function renderSchool() {
     <div class="grid-2">
       <section class="card">
         <div class="card-header">
-          <h2 class="card-title">Windesheim Timetable (Next 21 Days)</h2>
-          <button class="btn btn-sm btn-primary" data-action="sync-timetable">Refresh iCal</button>
+          <h2 class="card-title">Upcoming Classes (Next 60 Days)</h2>
+          <div class="item-actions">
+            <label class="muted"><input id="toggle-holidays" type="checkbox" ${state.showHolidays ? 'checked' : ''} /> Show holidays</label>
+            <button class="btn btn-sm btn-primary" data-action="sync-timetable">Refresh iCal</button>
+          </div>
         </div>
         <div class="list">
           ${
             state.schedule.length === 0
-              ? `<div class="empty">No upcoming events cached. Click Refresh iCal.</div>`
+              ? `<div class="empty">No upcoming classes cached. Click Refresh iCal.</div>`
               : state.schedule
                   .map(
                     (ev) => `
@@ -347,29 +388,33 @@ function renderSchool() {
 
       <section class="card">
         <div class="card-header">
-          <h2 class="card-title">Datapunten Deadlines (${schoolDeadlines.length})</h2>
-          <button class="btn btn-sm" data-action="scan-school">Re-Scan Local Exports</button>
+          <h2 class="card-title">Datapunten (${visibleDeadlines.length} shown &middot; ${completedCount} done)</h2>
+          <div class="item-actions">
+            <label class="muted"><input id="toggle-done-deadlines" type="checkbox" ${state.showCompletedDeadlines ? 'checked' : ''} /> Show done</label>
+            <button class="btn btn-sm" data-action="scan-school">Re-Scan</button>
+          </div>
         </div>
         <div class="list">
           ${
-            schoolDeadlines.length === 0
-              ? `<div class="empty">No Datapunt deadlines imported yet. Click Re-Scan Local Exports.</div>`
-              : schoolDeadlines
+            visibleDeadlines.length === 0
+              ? `<div class="empty">No active Datapunten remaining.</div>`
+              : visibleDeadlines
                   .map(
                     (t) => `
             <div class="item-row">
               <div class="item-main">
                 <div class="item-title">
-                  <span class="pill ${t.status === 'done' ? 'pill-ok' : 'pill-warn'}">${esc(t.status)}</span>
+                  <span class="pill ${t.status === 'done' ? 'pill-ok' : t.status === 'in_progress' ? 'pill-warn' : 'pill-info'}">${esc(t.status === 'in_progress' ? 'Working on' : t.status)}</span>
                   ${esc(t.title)}
                 </div>
                 <div class="item-meta">
                   <span>${esc(t.courseBlock)}</span>
                   <span>${esc(t.dueIso ? formatDateTime(t.dueIso) : t.deadlineLabel || 'In class')}</span>
                 </div>
+                ${t.notes ? `<div class="muted" style="margin-top:3px;">${esc(t.notes.slice(0, 180))}${t.notes.length > 180 ? '…' : ''}</div>` : ''}
               </div>
               <div class="item-actions">
-                ${t.status !== 'done' ? `<button class="btn btn-sm" data-action="complete-task" data-id="${t.id}">Mark Done</button>` : ''}
+                ${t.status !== 'done' ? `<button class="btn btn-sm" data-action="complete-task" data-id="${t.id}">Done</button>` : ''}
               </div>
             </div>`,
                   )
@@ -378,6 +423,68 @@ function renderSchool() {
         </div>
       </section>
     </div>
+
+    ${
+      state.schoolResults.length > 0
+        ? `
+    <section class="card">
+      <div class="card-header">
+        <h2 class="card-title">Windesheim Results &amp; Scores (BC1 26/27)</h2>
+        <select id="results-block-filter">
+          <option value="">All DP blocks</option>
+          ${resultBlocks.map((b) => `<option value="${esc(b)}" ${state.resultsBlockFilter === b ? 'selected' : ''}>${esc(b)}</option>`).join('')}
+        </select>
+      </div>
+      ${
+        kms.length > 0
+          ? `
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Kennismeting</th><th>Analyseren</th><th>Adviseren</th><th>Ontwerpen</th><th>Realiseren</th><th>Manage &amp; Control</th></tr>
+          </thead>
+          <tbody>
+            ${kms
+              .map((km) => {
+                const cols = ['Analyseren', 'Adviseren', 'Ontwerpen', 'Realiseren', 'Manage & Control'];
+                return `<tr>
+                  <td><strong>${esc(km.code)}</strong></td>
+                  ${cols
+                    .map((c) => {
+                      const cell = km.scores[c];
+                      if (!cell) return `<td>—</td>`;
+                      return `<td><span class="pill ${pillClassForLevel(cell.level)}">${esc(cell.score)}</span></td>`;
+                    })
+                    .join('')}
+                </tr>`;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </div>`
+          : ''
+      }
+      <div class="table-wrap" style="margin-top:6px;">
+        <table>
+          <thead><tr><th>Datapunt</th><th>Block</th><th>Status</th><th>Criteria Breakdown</th></tr></thead>
+          <tbody>
+            ${dps
+              .map(
+                (dp) => `
+              <tr>
+                <td><strong>${esc(dp.code)}</strong><div class="muted">${esc(dp.title)}</div></td>
+                <td>${esc(dp.courseBlock)}</td>
+                <td><span class="pill ${pillClassForLevel(dp.overallStatus)}">${esc(dp.overallStatus)}</span></td>
+                <td class="muted">${esc(dp.notes)}</td>
+              </tr>`,
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    </section>`
+        : ''
+    }
 
     <section class="card">
       <div class="card-header">
@@ -478,6 +585,7 @@ function renderProjectsAndTasks() {
                   <input id="ep-blocker-${esc(p.id)}" type="text" placeholder="Current blocker (leave empty if none)" value="${esc(p.blocker)}" />
                   <div class="form-row">
                     <button class="btn btn-primary btn-sm" data-action="save-project" data-id="${esc(p.id)}">Save Changes</button>
+                    <button class="btn btn-danger btn-sm" data-action="delete-project" data-id="${esc(p.id)}">Remove from POLARIS</button>
                   </div>
                   ${
                     p.docs.length > 0
@@ -499,7 +607,18 @@ function renderProjectsAndTasks() {
       <section class="card">
         <div class="card-header">
           <h2 class="card-title">Task Manager (${state.tasks.length})</h2>
-          <label class="muted"><input id="toggle-done-tasks" type="checkbox" ${state.taskFilter.includeDone ? 'checked' : ''} /> Show completed</label>
+          <div class="item-actions">
+            <select id="filter-task-project">
+              <option value="">All projects</option>
+              ${state.projects
+                .map(
+                  (p) =>
+                    `<option value="${esc(p.id)}" ${state.taskFilter.projectId === p.id ? 'selected' : ''}>${esc(p.name)}</option>`,
+                )
+                .join('')}
+            </select>
+            <label class="muted"><input id="toggle-done-tasks" type="checkbox" ${state.taskFilter.includeDone ? 'checked' : ''} /> Show done</label>
+          </div>
         </div>
 
         <div class="form-row">
@@ -835,6 +954,12 @@ root.addEventListener('click', async (e) => {
       state.editingProjectId = null;
       showToast('Project updated.');
       await loadTabData('projects');
+    } else if (action === 'delete-project') {
+      const id = btn.dataset.id;
+      await callTool('polaris_delete_project', { id, ignoreFutureDiscovery: true });
+      state.editingProjectId = null;
+      showToast('Removed project from POLARIS (disk files untouched).');
+      await loadTabData('projects');
     } else if (action === 'add-task') {
       const title = document.getElementById('new-task-title')?.value?.trim();
       if (!title) return showToast('Enter a task title first.');
@@ -930,6 +1055,18 @@ root.addEventListener('change', async (e) => {
   if (e.target.id === 'toggle-done-tasks') {
     state.taskFilter.includeDone = e.target.checked;
     await loadTabData('projects');
+  } else if (e.target.id === 'filter-task-project') {
+    state.taskFilter.projectId = e.target.value;
+    await loadTabData('projects');
+  } else if (e.target.id === 'toggle-holidays') {
+    state.showHolidays = e.target.checked;
+    await loadTabData('school');
+  } else if (e.target.id === 'toggle-done-deadlines') {
+    state.showCompletedDeadlines = e.target.checked;
+    render();
+  } else if (e.target.id === 'results-block-filter') {
+    state.resultsBlockFilter = e.target.value;
+    render();
   }
 });
 

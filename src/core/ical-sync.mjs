@@ -476,7 +476,14 @@ export async function syncWindesheimTimetable(db, dataDir, { fetchImpl = globalT
 
 export function getSchedule(
   db,
-  { fromDate = getTodayDateInZone(), days = 14, toDate = null, includeRemoved = false, includeAllDay = true } = {},
+  {
+    fromDate = getTodayDateInZone(),
+    days = 60,
+    toDate = null,
+    includeRemoved = false,
+    includeAllDay = false,
+    includeHolidays = false,
+  } = {},
 ) {
   const endBound = toDate || addDaysToDateStr(fromDate, days);
   const clauses = ['start_iso >= ?', 'start_iso < ?'];
@@ -485,8 +492,17 @@ export function getSchedule(
   if (!includeRemoved) {
     clauses.push('is_removed = 0');
   }
-  if (!includeAllDay) {
+  if (!includeAllDay && !includeHolidays) {
     clauses.push('is_all_day = 0');
+  }
+  if (!includeHolidays) {
+    clauses.push(
+      "LOWER(summary) NOT LIKE '%holiday%'",
+      "LOWER(summary) NOT LIKE '%vakantie%'",
+      "LOWER(summary) NOT LIKE '%college free%'",
+      "LOWER(summary) NOT LIKE '%roostervrij%'",
+      "LOWER(summary) NOT IN ('good friday', 'easter', 'liberation day', 'ascension day', 'whitsun', 'king''s day')",
+    );
   }
 
   const rows = db

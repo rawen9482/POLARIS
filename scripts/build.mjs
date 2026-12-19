@@ -126,12 +126,15 @@ Use the \`polaris_command_center\` MCP server tools as your primary context hub 
    - If \`syncHealth.timetableStale\` is true, call \`polaris_sync_timetable\` before making scheduling recommendations.
    - Always check \`Europe/Amsterdam\` dates and never invent classes, rooms, or deadlines.
 
-2. **School Hub & Brightspace Context**
+2. **School Hub, Results & Brightspace Context**
    - Use \`polaris_search_school_docs\` to find slides, readers, templates, or exercises across \`Brightspace Mirror\`, \`Personal\`, and \`School Datapunten\`.
    - Call \`polaris_scan_school_docs\` whenever the user says they updated their local Brightspace export.
+   - Use \`polaris_list_results\` / \`polaris_upsert_result\` to check or update Windesheim Kennismeting (\`KM\`) and Datapunt (\`DP\`) competency scores (kept strictly in local SQLite, never committed to Git).
+   - Holidays/college-free entries are hidden by default in \`polaris_get_schedule\` so post-holiday classes appear immediately.
    - Treat school folders as read-only and always note freshness timestamps (Brightspace has no live API sync).
 
-3. **Project & Task Continuity**
+3. **Project & Task Continuity (Serious Focus Only)**
+   - Keep POLARIS focused on serious study and engineering projects (\`POLARIS\`, Windesheim HBO-ICT, self-paced \`Python — Crash Course (3rd Ed.)\` with no deadlines). Use \`polaris_delete_project\` if hobby/unwanted folders should stay excluded.
    - Keep \`projects\` current via \`polaris_upsert_project\` (phase, next step, blocker) and log meaningful choices via \`polaris_log_decision\`.
    - Manage concrete actions via \`polaris_upsert_task\` and \`polaris_complete_task\`.
 

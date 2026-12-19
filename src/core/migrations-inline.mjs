@@ -208,4 +208,21 @@ CREATE TRIGGER IF NOT EXISTS trg_school_documents_au AFTER UPDATE ON school_docu
   VALUES (new.id, new.filename, new.toc_title, new.rel_path, new.inferred_tag, new.course_block);
 END;`,
   },
+  {
+    name: '003_school_results.sql',
+    sql: `
+CREATE TABLE IF NOT EXISTS school_results (
+  code TEXT PRIMARY KEY,
+  category TEXT NOT NULL CHECK (category IN ('kennismeting', 'datapunt')),
+  course_block TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL,
+  overall_status TEXT NOT NULL DEFAULT '',
+  scores_json TEXT NOT NULL DEFAULT '{}',
+  notes TEXT NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_school_results_cat ON school_results(category, sort_order);`,
+  },
 ];

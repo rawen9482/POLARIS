@@ -96,7 +96,7 @@ export function listTasks(
         CASE WHEN due_iso IS NULL THEN 1 ELSE 0 END ASC,
         due_iso ASC,
         priority ASC,
-        id DESC
+        id ASC
       LIMIT ?
     `)
     .all(...params);

@@ -364,7 +364,7 @@ export function scanSchoolDocuments(db, { roots = getDefaultSchoolRoots() } = {}
       deadline_label = excluded.deadline_label,
       course_block = excluded.course_block,
       notes = CASE
-        WHEN tasks.notes = '' OR tasks.notes LIKE '%(Bron: %' THEN excluded.notes
+        WHEN tasks.notes = '' OR (tasks.notes LIKE '%(Bron: %' AND tasks.notes NOT LIKE '%[Resultaat:%') THEN excluded.notes
         ELSE tasks.notes
       END,
       updated_at = excluded.updated_at

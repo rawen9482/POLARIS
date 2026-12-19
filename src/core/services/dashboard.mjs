@@ -10,26 +10,34 @@ const STALE_TIMETABLE_HOURS = 6;
 
 export function getHomeDashboard(db, dataDir, { now = new Date() } = {}) {
   const todayDate = getTodayDateInZone(now);
-  const nextWeekEnd = addDaysToDateStr(todayDate, 14);
+  const lookaheadEnd = addDaysToDateStr(todayDate, 60);
 
+  // Exclude holidays/all-day college-free entries so upcoming classes after a break appear immediately
   const upcomingAll = getSchedule(db, {
     fromDate: todayDate,
-    toDate: nextWeekEnd,
+    toDate: lookaheadEnd,
     includeRemoved: false,
-    includeAllDay: true,
+    includeAllDay: false,
+    includeHolidays: false,
   });
 
   const todayClasses = upcomingAll.filter((ev) => ev.startIso.slice(0, 10) === todayDate);
-  const upcomingClasses = upcomingAll.filter((ev) => ev.startIso.slice(0, 10) > todayDate).slice(0, 12);
+  const upcomingClasses = upcomingAll.filter((ev) => ev.startIso.slice(0, 10) > todayDate).slice(0, 10);
 
   const openTasks = listTasks(db, { includeDone: false, limit: 100 });
-  const twoWeeksAhead = `${addDaysToDateStr(todayDate, 21)}T23:59:59+99:99`;
+  const threeWeeksAhead = `${addDaysToDateStr(todayDate, 30)}T23:59:59+99:99`;
   const urgentTasks = openTasks
     .filter((t) => {
+      if (t.status === 'in_progress') return true;
       if (t.priority === 'P1') return true;
-      if (t.dueIso && t.dueIso <= twoWeeksAhead) return true;
+      if (t.dueIso && t.dueIso <= threeWeeksAhead) return true;
       if (t.deadlineLabel) return true;
       return false;
+    })
+    .sort((a, b) => {
+      if (a.status === 'in_progress' && b.status !== 'in_progress') return -1;
+      if (b.status === 'in_progress' && a.status !== 'in_progress') return 1;
+      return 0;
     })
     .slice(0, 12);
 

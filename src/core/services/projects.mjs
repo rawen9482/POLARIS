@@ -1,9 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getDefaultWorkspaceRoot } from '../config.mjs';
+import { getSetting, setSetting } from '../db.mjs';
 import { logActivity } from '../sync-log.mjs';
 
 const EXCLUDED_WORKSPACE_DIRS = new Set(['Brightspace Mirror', 'Personal', 'Systemprompt', '.git', 'node_modules']);
+const IGNORED_PROJECTS_KEY = 'ignored_project_ids';
+
+export function getIgnoredProjectIds(db) {
+  const list = getSetting(db, IGNORED_PROJECTS_KEY, []);
+  return Array.isArray(list) ? list : [];
+}
 
 const KNOWN_DOC_NAMES = [
   'README.md',
@@ -56,6 +63,7 @@ export function discoverWorkspaceProjects(db, { workspaceRoot = getDefaultWorksp
 
   const now = new Date().toISOString();
   const entries = fs.readdirSync(workspaceRoot, { withFileTypes: true });
+  const ignoredIds = new Set(getIgnoredProjectIds(db));
   const existing = new Map(
     db.prepare('SELECT id, docs_json FROM projects').all().map((r) => [r.id, r]),
   );
@@ -82,6 +90,7 @@ export function discoverWorkspaceProjects(db, { workspaceRoot = getDefaultWorksp
 
       const absPath = path.resolve(path.join(workspaceRoot, entry.name));
       const id = slugifyId(entry.name);
+      if (ignoredIds.has(id)) continue;
       const docs = findProjectDocs(absPath);
       const docsJson = JSON.stringify(docs);
       discovered += 1;
@@ -308,4 +317,34 @@ export function logProjectDecision(db, { projectId, decision, rationale = '', re
     rejectedAlternatives: rejectedAlternatives.trim(),
     decidedAt: now,
   };
+}
+
+/**
+ * Removes a project entry from POLARIS SQLite only (never deletes files on disk)
+ * and optionally adds its ID to ignored_project_ids so workspace discovery won't re-add it.
+ */
+export function deleteProject(db, id, { ignoreFutureDiscovery = true } = {}) {
+  const cleanId = slugifyId(id);
+  const prev = db.prepare('SELECT id, name FROM projects WHERE id = ?').get(cleanId);
+
+  if (ignoreFutureDiscovery) {
+    const ignored = new Set(getIgnoredProjectIds(db));
+    ignored.add(cleanId);
+    setSetting(db, IGNORED_PROJECTS_KEY, [...ignored].sort());
+  }
+
+  if (!prev) {
+    return { deleted: false, id: cleanId, ignored: ignoreFutureDiscovery };
+  }
+
+  db.prepare('DELETE FROM projects WHERE id = ?').run(cleanId);
+  logActivity(db, {
+    category: 'projects',
+    action: 'delete_project',
+    summary: `Removed project "${prev.name}" from POLARIS (disk files untouched${ignoreFutureDiscovery ? ', ignored on future discovery' : ''}).`,
+    entityType: 'project',
+    entityId: cleanId,
+  });
+
+  return { deleted: true, id: cleanId, name: prev.name, ignored: ignoreFutureDiscovery };
 }

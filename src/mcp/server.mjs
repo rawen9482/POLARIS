@@ -18,16 +18,23 @@ import {
   syncWindesheimTimetable,
   updateEventPrepNotes,
 } from '../core/ical-sync.mjs';
+import { PolarisRemoteClient } from '../core/remote-client.mjs';
 import { scanSchoolDocuments, searchSchoolDocuments } from '../core/school-indexer.mjs';
-import { getTimetableUrlStatus, setTimetableUrl } from '../core/secrets.mjs';
+import {
+  getRemoteServerConfigInternal,
+  getTimetableUrlStatus,
+  setTimetableUrl,
+} from '../core/secrets.mjs';
 import { getHomeDashboard } from '../core/services/dashboard.mjs';
 import {
+  deleteProject,
   discoverWorkspaceProjects,
   getProject,
   listProjects,
   logProjectDecision,
   upsertProject,
 } from '../core/services/projects.mjs';
+import { listSchoolResults, upsertSchoolResult } from '../core/services/results.mjs';
 import { completeTask, deleteTask, listTasks, upsertTask } from '../core/services/tasks.mjs';
 import {
   deleteNote,
@@ -79,12 +86,18 @@ export function createPolarisServer({
   schoolRoots = getDefaultSchoolRoots(workspaceRoot),
   appHtmlPath = null,
   memoryDb = false,
+  remoteConfig = null,
 } = {}) {
   const db = openDatabase(dataDir, { memory: memoryDb });
   const server = new McpServer({
     name: 'polaris',
     version: '0.1.0',
   });
+
+  function getRemote() {
+    const cfg = remoteConfig || (memoryDb ? null : getRemoteServerConfigInternal(dataDir));
+    return cfg ? new PolarisRemoteClient(cfg) : null;
+  }
 
   // Register MCP App HTML resource (served fresh on each open)
   registerAppResource(
@@ -142,11 +155,14 @@ export function createPolarisServer({
     },
     async (args = {}) => {
       try {
-        const dashboard = getHomeDashboard(db, dataDir);
         const tab = args?.tab || 'home';
+        const remote = getRemote();
+        const dashboard = remote
+          ? (await remote.request('GET', '/api/dashboard', { query: { tab } })).dashboard
+          : getHomeDashboard(db, dataDir);
         const lines = [
-          `POLARIS Command Center (${dashboard.todayDate}, ${dashboard.timeZone})`,
-          `- Classes today: ${dashboard.todayClasses.length} | Upcoming (14d): ${dashboard.upcomingClasses.length}`,
+          `POLARIS Command Center (${dashboard.todayDate}, ${dashboard.timeZone})${remote ? ' [Remote Sync]' : ''}`,
+          `- Classes today: ${dashboard.todayClasses.length} | Next upcoming classes (60d, holidays hidden): ${dashboard.upcomingClasses.length}`,
           `- Open tasks: ${dashboard.counts.openTasks} (${dashboard.urgentTasks.length} urgent/deadlines)`,
           `- Active projects: ${dashboard.counts.activeProjects} | Indexed school docs: ${dashboard.counts.schoolDocuments} | Notes: ${dashboard.counts.notes}`,
           `- Timetable sync: ${dashboard.syncHealth.timetableLastSuccess ? dashboard.syncHealth.timetableLastSuccess.finishedAt : 'not synced yet'}${dashboard.syncHealth.timetableStale ? ' (stale)' : ''}`,
@@ -168,12 +184,21 @@ export function createPolarisServer({
     },
     async () => {
       try {
+        const remote = getRemote();
+        if (remote) {
+          const payload = await remote.request('GET', '/api/health');
+          return okResult(
+            `POLARIS health [REMOTE ${new URL(remote.baseUrl).host}]: ${payload.ok ? 'OK' : 'ISSUE'} | Migrations: ${payload.migrations?.length ?? 0} | Timetable configured: ${payload.timetableSecret?.configured} | Events: ${payload.counts?.timetableEvents}, School docs: ${payload.counts?.schoolDocuments}, Open tasks: ${payload.counts?.openTasks}, Projects: ${payload.counts?.activeProjects}.`,
+            { ...payload, mode: 'remote', remoteHost: new URL(remote.baseUrl).host },
+          );
+        }
         const integrity = checkIntegrity(db);
         const migrations = db.prepare('SELECT name, applied_at FROM schema_migrations ORDER BY name').all();
         const secretStatus = getTimetableUrlStatus(dataDir);
         const backups = listBackups(dataDir);
         const dashboard = getHomeDashboard(db, dataDir);
         const payload = {
+          mode: 'local',
           ok: integrity.ok,
           integrity,
           migrations,
@@ -182,7 +207,7 @@ export function createPolarisServer({
           recentBackups: backups.slice(0, 5),
         };
         return okResult(
-          `POLARIS health: ${integrity.ok ? 'OK' : 'ISSUE'} | DB tables ready (${migrations.length} migrations) | Timetable URL configured: ${secretStatus.configured} | Events: ${dashboard.counts.timetableEvents}, School docs: ${dashboard.counts.schoolDocuments}, Open tasks: ${dashboard.counts.openTasks}, Projects: ${dashboard.counts.activeProjects}.`,
+          `POLARIS health [LOCAL]: ${integrity.ok ? 'OK' : 'ISSUE'} | DB tables ready (${migrations.length} migrations) | Timetable URL configured: ${secretStatus.configured} | Events: ${dashboard.counts.timetableEvents}, School docs: ${dashboard.counts.schoolDocuments}, Open tasks: ${dashboard.counts.openTasks}, Projects: ${dashboard.counts.activeProjects}.`,
           payload,
         );
       } catch (err) {
@@ -201,7 +226,10 @@ export function createPolarisServer({
     },
     async () => {
       try {
-        const res = await syncWindesheimTimetable(db, dataDir);
+        const remote = getRemote();
+        const res = remote
+          ? await remote.request('POST', '/api/sync/timetable')
+          : await syncWindesheimTimetable(db, dataDir);
         if (!res.ok) {
           return okResult(`Timetable sync failed (cached data preserved): ${res.error}`, res);
         }
@@ -219,25 +247,39 @@ export function createPolarisServer({
     'polaris_get_schedule',
     {
       title: 'Get Windesheim Schedule',
-      description: 'Read cached Windesheim classes and holidays in Europe/Amsterdam time.',
+      description: 'Read cached Windesheim classes in Europe/Amsterdam time (holidays and college-free days hidden by default).',
       inputSchema: z.object({
         fromDate: z.string().optional().describe('Start date YYYY-MM-DD (defaults to today in Europe/Amsterdam).'),
-        days: z.number().int().min(1).max(180).optional().describe('Number of days ahead to include (default 14).'),
-        includeAllDay: z.boolean().optional().describe('Include all-day holidays/college-free events (default true).'),
+        days: z.number().int().min(1).max(180).optional().describe('Number of days ahead to include (default 60).'),
+        includeAllDay: z.boolean().optional().describe('Include all-day events (default false).'),
+        includeHolidays: z.boolean().optional().describe('Include holidays and college-free days (default false).'),
       }),
     },
     async (args = {}) => {
       try {
         const fromDate = args.fromDate || getTodayDateInZone();
-        const days = args.days ?? 14;
-        const events = getSchedule(db, {
-          fromDate,
-          days,
-          includeAllDay: args.includeAllDay ?? true,
-        });
+        const days = args.days ?? 60;
+        const remote = getRemote();
+        const events = remote
+          ? (
+              await remote.request('GET', '/api/schedule', {
+                query: {
+                  fromDate,
+                  days,
+                  includeAllDay: args.includeAllDay ?? false,
+                  includeHolidays: args.includeHolidays ?? false,
+                },
+              })
+            ).events
+          : getSchedule(db, {
+              fromDate,
+              days,
+              includeAllDay: args.includeAllDay ?? false,
+              includeHolidays: args.includeHolidays ?? false,
+            });
         const summary =
           events.length === 0
-            ? `No scheduled events between ${fromDate} and +${days} days.`
+            ? `No scheduled classes between ${fromDate} and +${days} days.`
             : events
                 .slice(0, 20)
                 .map(
@@ -256,6 +298,60 @@ export function createPolarisServer({
     },
   );
 
+  // School results (Kennismetingen & Datapunten scores)
+  server.registerTool(
+    'polaris_list_results',
+    {
+      title: 'List Windesheim Results',
+      description: 'List recorded Windesheim Kennismeting (KM1–KM5) and Datapunt (DP1–DP25) competency scores and statuses.',
+      inputSchema: z.object({
+        category: z.enum(['kennismeting', 'datapunt']).optional(),
+        courseBlock: z.string().optional(),
+      }),
+    },
+    async (args = {}) => {
+      try {
+        const remote = getRemote();
+        const results = remote
+          ? (await remote.request('GET', '/api/school/results', { query: args })).results
+          : listSchoolResults(db, args);
+        const lines = results.map((r) => `- ${r.code} (${r.courseBlock}): ${r.overallStatus}`);
+        return okResult(`Windesheim results (${results.length}):\n${lines.join('\n')}`, { results });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_upsert_result',
+    {
+      title: 'Record Windesheim Result',
+      description: 'Create or update a Kennismeting (KM) or Datapunt (DP) assessment result and competency breakdown.',
+      inputSchema: z.object({
+        code: z.string().min(1),
+        category: z.enum(['kennismeting', 'datapunt']),
+        courseBlock: z.string().optional(),
+        title: z.string().min(1),
+        overallStatus: z.string().optional(),
+        scores: z.record(z.string(), z.any()).optional(),
+        notes: z.string().optional(),
+        sortOrder: z.number().int().optional(),
+      }),
+    },
+    async (args) => {
+      try {
+        const remote = getRemote();
+        const result = remote
+          ? (await remote.request('POST', '/api/school/results', { body: args })).result
+          : upsertSchoolResult(db, args);
+        return okResult(`Recorded result ${result.code}: ${result.overallStatus}.`, { result });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
   // School document tools
   server.registerTool(
     'polaris_scan_school_docs',
@@ -267,7 +363,10 @@ export function createPolarisServer({
     },
     async () => {
       try {
-        const res = scanSchoolDocuments(db, { roots: schoolRoots });
+        const remote = getRemote();
+        const res = remote
+          ? await remote.request('POST', '/api/sync/school-docs')
+          : scanSchoolDocuments(db, { roots: schoolRoots });
         return okResult(
           `Indexed ${res.totalIndexed} school files (+${res.addedCount} new, ${res.updatedCount} updated, ${res.removedCount} missing) and synced ${res.deadlinesImported} Datapunt deadlines.`,
           res,
@@ -293,7 +392,10 @@ export function createPolarisServer({
     },
     async (args = {}) => {
       try {
-        const res = searchSchoolDocuments(db, args);
+        const remote = getRemote();
+        const res = remote
+          ? await remote.request('GET', '/api/school/docs', { query: args })
+          : searchSchoolDocuments(db, args);
         const top = res.documents
           .slice(0, 15)
           .map((d) => `- [${d.courseBlock}] ${d.tocTitle || d.filename} (${d.rootName}/${d.relPath})`)
@@ -318,6 +420,11 @@ export function createPolarisServer({
     },
     async () => {
       try {
+        const remote = getRemote();
+        if (remote) {
+          const data = await remote.request('POST', '/api/projects/discover');
+          return okResult(`Discovered ${data.discovered} projects (+${data.added} added).`, data);
+        }
         const res = discoverWorkspaceProjects(db, { workspaceRoot });
         const projects = listProjects(db);
         return okResult(
@@ -341,7 +448,10 @@ export function createPolarisServer({
     },
     async (args = {}) => {
       try {
-        const projects = listProjects(db, { status: args.status || '' });
+        const remote = getRemote();
+        const projects = remote
+          ? (await remote.request('GET', '/api/projects', { query: { status: args.status || '' } })).projects
+          : listProjects(db, { status: args.status || '' });
         const lines = projects.map(
           (p) =>
             `- ${p.name} [${p.status}/${p.priority}]${p.currentPhase ? ` — ${p.currentPhase}` : ''} | Open tasks: ${p.openTasks}${p.blocker ? ` | Blocker: ${p.blocker}` : ''}${p.nextStep ? ` | Next: ${p.nextStep}` : ''}`,
@@ -359,7 +469,7 @@ export function createPolarisServer({
       title: 'Create or Update Project',
       description: 'Create a project or update its status, priority, phase, blocker, next step, or description.',
       inputSchema: z.object({
-        id: z.string().optional().describe('Project slug ID (e.g., polaris, animerpg).'),
+        id: z.string().optional().describe('Project slug ID (e.g., polaris, python).'),
         name: z.string().optional().describe('Display name (required when creating a new project).'),
         workspacePath: z.string().optional(),
         status: z.enum(['active', 'paused', 'planned', 'completed', 'archived']).optional(),
@@ -372,7 +482,10 @@ export function createPolarisServer({
     },
     async (args) => {
       try {
-        const project = upsertProject(db, args);
+        const remote = getRemote();
+        const project = remote
+          ? (await remote.request('POST', '/api/projects', { body: args })).project
+          : upsertProject(db, args);
         return okResult(`Saved project "${project.name}" (${project.status}, ${project.priority}).`, { project });
       } catch (err) {
         return errResult(err);
@@ -386,7 +499,7 @@ export function createPolarisServer({
       title: 'Log Project Decision',
       description: 'Record an architectural or planning decision, rationale, and rejected alternatives for a project.',
       inputSchema: z.object({
-        projectId: z.string().describe('Project ID (e.g., polaris, animerpg).'),
+        projectId: z.string().describe('Project ID (e.g., polaris, python).'),
         decision: z.string().min(1),
         rationale: z.string().optional(),
         rejectedAlternatives: z.string().optional(),
@@ -394,8 +507,47 @@ export function createPolarisServer({
     },
     async (args) => {
       try {
-        const entry = logProjectDecision(db, args);
+        const remote = getRemote();
+        const entry = remote
+          ? (
+              await remote.request('POST', `/api/projects/${encodeURIComponent(args.projectId)}/decisions`, {
+                body: args,
+              })
+            ).decision
+          : logProjectDecision(db, args);
         return okResult(`Logged decision #${entry.id} for project "${entry.projectId}".`, { decision: entry });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_delete_project',
+    {
+      title: 'Remove Project from POLARIS',
+      description: 'Remove a project from POLARIS tracking (never deletes files on disk) and ignore it on future workspace scans.',
+      inputSchema: z.object({
+        id: z.string().min(1),
+        ignoreFutureDiscovery: z.boolean().optional(),
+      }),
+    },
+    async (args) => {
+      try {
+        const remote = getRemote();
+        const res = remote
+          ? await remote.request('DELETE', `/api/projects/${encodeURIComponent(args.id)}`, {
+              query: { ignoreFutureDiscovery: args.ignoreFutureDiscovery ?? true },
+            })
+          : deleteProject(db, args.id, {
+              ignoreFutureDiscovery: args.ignoreFutureDiscovery ?? true,
+            });
+        return okResult(
+          res.deleted
+            ? `Removed project "${res.name}" from POLARIS (files on disk untouched).`
+            : `Project "${res.id}" not found (added to ignore list=${res.ignored}).`,
+          res,
+        );
       } catch (err) {
         return errResult(err);
       }
@@ -419,7 +571,10 @@ export function createPolarisServer({
     },
     async (args = {}) => {
       try {
-        const tasks = listTasks(db, args);
+        const remote = getRemote();
+        const tasks = remote
+          ? (await remote.request('GET', '/api/tasks', { query: args })).tasks
+          : listTasks(db, args);
         const lines = tasks
           .slice(0, 25)
           .map(
@@ -453,7 +608,10 @@ export function createPolarisServer({
     },
     async (args) => {
       try {
-        const task = upsertTask(db, args);
+        const remote = getRemote();
+        const task = remote
+          ? (await remote.request('POST', '/api/tasks', { body: args })).task
+          : upsertTask(db, args);
         return okResult(`Saved task #${task.id}: "${task.title}" [${task.status}/${task.priority}].`, { task });
       } catch (err) {
         return errResult(err);
@@ -472,7 +630,10 @@ export function createPolarisServer({
     },
     async (args) => {
       try {
-        const res = completeTask(db, args.id);
+        const remote = getRemote();
+        const res = remote
+          ? await remote.request('POST', `/api/tasks/${args.id}/complete`)
+          : completeTask(db, args.id);
         return okResult(
           `Completed task #${res.completed.id}: "${res.completed.title}"${res.nextRecurringTask ? `. Next recurring task #${res.nextRecurringTask.id} due ${res.nextRecurringTask.dueIso}.` : '.'}`,
           res,
@@ -494,7 +655,10 @@ export function createPolarisServer({
     },
     async (args) => {
       try {
-        const res = deleteTask(db, args.id);
+        const remote = getRemote();
+        const res = remote
+          ? await remote.request('DELETE', `/api/tasks/${args.id}`)
+          : deleteTask(db, args.id);
         return okResult(res.deleted ? `Deleted task #${args.id}.` : `Task #${args.id} not found.`, res);
       } catch (err) {
         return errResult(err);
@@ -518,7 +682,10 @@ export function createPolarisServer({
     },
     async (args = {}) => {
       try {
-        const notes = listNotes(db, args);
+        const remote = getRemote();
+        const notes = remote
+          ? (await remote.request('GET', '/api/vault/notes', { query: args })).notes
+          : listNotes(db, args);
         const lines = notes.slice(0, 15).map((n) => `- #${n.id} ${n.title} [${n.tags.join(', ')}]`);
         return okResult(`Knowledge notes (${notes.length}):\n${lines.join('\n')}`, { notes });
       } catch (err) {
@@ -544,7 +711,10 @@ export function createPolarisServer({
     },
     async (args) => {
       try {
-        const note = upsertNote(db, args);
+        const remote = getRemote();
+        const note = remote
+          ? (await remote.request('POST', '/api/vault/notes', { body: args })).note
+          : upsertNote(db, args);
         return okResult(`Saved note #${note.id}: "${note.title}".`, { note });
       } catch (err) {
         return errResult(err);
@@ -563,7 +733,10 @@ export function createPolarisServer({
     },
     async (args) => {
       try {
-        const res = deleteNote(db, args.id);
+        const remote = getRemote();
+        const res = remote
+          ? await remote.request('DELETE', `/api/vault/notes/${args.id}`)
+          : deleteNote(db, args.id);
         return okResult(res.deleted ? `Deleted note #${args.id}.` : `Note #${args.id} not found.`, res);
       } catch (err) {
         return errResult(err);
@@ -583,7 +756,10 @@ export function createPolarisServer({
     },
     async (args = {}) => {
       try {
-        const items = listMastery(db, args);
+        const remote = getRemote();
+        const items = remote
+          ? (await remote.request('GET', '/api/vault/mastery', { query: args })).items
+          : listMastery(db, args);
         const lines = items.map((m) => `- ${m.topic} (${m.course || 'General'}): ${m.state}`);
         return okResult(`Study Dojo mastery (${items.length} topics):\n${lines.join('\n')}`, { items });
       } catch (err) {
@@ -607,7 +783,10 @@ export function createPolarisServer({
     },
     async (args) => {
       try {
-        const item = upsertMastery(db, args);
+        const remote = getRemote();
+        const item = remote
+          ? (await remote.request('POST', '/api/vault/mastery', { body: args })).item
+          : upsertMastery(db, args);
         return okResult(`Updated mastery for "${item.topic}" -> ${item.state}.`, { item });
       } catch (err) {
         return errResult(err);
@@ -627,6 +806,16 @@ export function createPolarisServer({
     },
     async (args = {}) => {
       try {
+        const remote = getRemote();
+        if (remote) {
+          const data = await remote.request('GET', '/api/sync/status', {
+            query: { historyLimit: args.historyLimit ?? 20 },
+          });
+          return okResult(
+            `[REMOTE] Sync runs: ${data.recentRuns?.length ?? 0} | Backups: ${data.backups?.length ?? 0} | Timetable configured: ${data.timetableSecret?.configured}.`,
+            data,
+          );
+        }
         const status = getSyncStatus(db, { historyLimit: args.historyLimit ?? 20 });
         const backups = listBackups(dataDir);
         const secretStatus = getTimetableUrlStatus(dataDir);
@@ -651,6 +840,11 @@ export function createPolarisServer({
     },
     async (args = {}) => {
       try {
+        const remote = getRemote();
+        if (remote) {
+          const res = await remote.request('POST', '/api/system/backup', { body: args });
+          return okResult(`Remote backup verified: ${res.filename} (${res.sizeBytes} bytes).`, res);
+        }
         const res = await createBackup(db, dataDir, { label: args.label || '' });
         logActivity(db, {
           category: 'system',
@@ -674,7 +868,10 @@ export function createPolarisServer({
     },
     async () => {
       try {
-        const res = exportSnapshot(db, dataDir);
+        const remote = getRemote();
+        const res = remote
+          ? await remote.request('POST', '/api/system/export')
+          : exportSnapshot(db, dataDir);
         return okResult(`Exported snapshot to ${res.mdPath} and ${res.jsonPath}.`, res);
       } catch (err) {
         return errResult(err);
@@ -696,14 +893,19 @@ export function createPolarisServer({
     },
     async (args) => {
       try {
-        const saved = setTimetableUrl(dataDir, args.url);
-        logActivity(db, {
-          category: 'security',
-          action: 'update_timetable_secret',
-          summary: `Updated Windesheim timetable URL in protected local storage (${saved.host}).`,
-          entityType: 'secret',
-        });
-        return okResult('Timetable URL saved safely to local secret storage.', saved);
+        const remote = getRemote();
+        const saved = remote
+          ? await remote.request('POST', '/api/system/timetable-url', { body: args })
+          : setTimetableUrl(dataDir, args.url);
+        if (!remote) {
+          logActivity(db, {
+            category: 'security',
+            action: 'update_timetable_secret',
+            summary: `Updated Windesheim timetable URL in protected local storage (${saved.host}).`,
+            entityType: 'secret',
+          });
+        }
+        return okResult('Timetable URL saved safely to secret storage.', saved);
       } catch (err) {
         return errResult(err);
       }
@@ -723,7 +925,12 @@ export function createPolarisServer({
     },
     async (args) => {
       try {
-        const res = updateEventPrepNotes(db, args.uid, args.notes);
+        const remote = getRemote();
+        const res = remote
+          ? await remote.request('PATCH', `/api/schedule/${encodeURIComponent(args.uid)}/notes`, {
+              body: { notes: args.notes },
+            })
+          : updateEventPrepNotes(db, args.uid, args.notes);
         return okResult(res.updated ? 'Saved prep notes.' : 'Event not found.', res);
       } catch (err) {
         return errResult(err);
@@ -743,7 +950,10 @@ export function createPolarisServer({
     },
     async (args) => {
       try {
-        const project = getProject(db, args.id);
+        const remote = getRemote();
+        const project = remote
+          ? (await remote.request('GET', `/api/projects/${encodeURIComponent(args.id)}`)).project
+          : getProject(db, args.id);
         return okResult(project ? `Loaded ${project.name}` : 'Project not found', { project });
       } catch (err) {
         return errResult(err);

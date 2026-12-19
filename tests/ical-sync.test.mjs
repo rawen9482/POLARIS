@@ -111,11 +111,16 @@ test('applyTimetableSync is idempotent even when server regenerates random UIDs,
     assert.equal(r3.updatedCount, 1);
     assert.equal(r3.removedCount, 1);
 
+    // Holidays hidden by default -> only the 1 remaining timed class appears
     const active = getSchedule(db, { fromDate: '2027-01-01', days: 180 });
-    assert.equal(active.length, 2);
+    assert.equal(active.length, 1);
     const winter = active.find((e) => e.uid === winterUid);
     assert.equal(winter.location, 'AC2.10');
     assert.equal(winter.userPrepNotes, 'Review DP23 test plan');
+
+    // Opting into holidays brings back the all-day holiday too
+    const withHolidays = getSchedule(db, { fromDate: '2027-01-01', days: 180, includeAllDay: true, includeHolidays: true });
+    assert.equal(withHolidays.length, 2);
   } finally {
     db.close();
   }
@@ -143,8 +148,9 @@ test('syncWindesheimTimetable retains cached data on HTTP 401 and never leaks ke
     assert.equal(errRes.staleCacheRetained, true);
     assert.equal(errRes.httpStatus, 401);
 
-    // Cached rows remain intact
-    assert.equal(getSchedule(db, { fromDate: '2027-01-01', days: 180 }).length, 3);
+    // Cached rows remain intact (2 timed classes + 1 holiday)
+    assert.equal(getSchedule(db, { fromDate: '2027-01-01', days: 180 }).length, 2);
+    assert.equal(getSchedule(db, { fromDate: '2027-01-01', days: 180, includeAllDay: true, includeHolidays: true }).length, 3);
 
     // Logs do not leak secret key
     const sync = getSyncStatus(db);
