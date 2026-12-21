@@ -7,7 +7,9 @@ import * as esbuild from 'esbuild';
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const distDir = path.join(rootDir, 'dist');
 const pluginDir = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'polaris');
-const sourceAgentsPath = path.join(rootDir, '..', 'Systemprompt', 'AGENTS.md');
+const sourceAgentsPath = fs.existsSync(path.join(rootDir, '..', 'Systemprompt', 'ALIE.md'))
+  ? path.join(rootDir, '..', 'Systemprompt', 'ALIE.md')
+  : path.join(rootDir, '..', 'Systemprompt', 'AGENTS.md');
 
 fs.mkdirSync(distDir, { recursive: true });
 
