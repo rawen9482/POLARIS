@@ -2,32 +2,53 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 
-function checkUserService(unitName) {
-  if (process.platform !== 'linux') return 'n/a';
+let cachedOsName = null;
+
+function checkUserServices(units) {
+  const outMap = Object.fromEntries(units.map((u) => [u, 'n/a']));
+  if (process.platform !== 'linux') return outMap;
   try {
-    const out = execFileSync('systemctl', ['--user', 'is-active', unitName], {
+    const out = execFileSync('systemctl', ['--user', 'is-active', ...units], {
       encoding: 'utf8',
       timeout: 1500,
       stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    return out || 'unknown';
+    });
+    const lines = out.trim().split(/\r?\n/);
+    units.forEach((u, idx) => {
+      outMap[u] = (lines[idx] || 'unknown').trim() || 'unknown';
+    });
+    return outMap;
   } catch (err) {
+    // `systemctl is-active` exits non-zero if ANY unit is inactive, while still printing 1 status line per unit.
     const stdout = String(err?.stdout || '').trim();
-    return stdout || 'inactive';
+    if (stdout) {
+      const lines = stdout.split(/\r?\n/);
+      units.forEach((u, idx) => {
+        outMap[u] = (lines[idx] || 'inactive').trim() || 'inactive';
+      });
+      return outMap;
+    }
+    for (const u of units) outMap[u] = 'inactive';
+    return outMap;
   }
 }
 
 function readOsRelease() {
+  if (cachedOsName) return cachedOsName;
   if (process.platform === 'linux' && fs.existsSync('/etc/os-release')) {
     try {
       const content = fs.readFileSync('/etc/os-release', 'utf8');
       const m = content.match(/^PRETTY_NAME="([^"]+)"/m) || content.match(/^PRETTY_NAME=(.+)$/m);
-      if (m) return m[1].trim();
+      if (m) {
+        cachedOsName = m[1].trim();
+        return cachedOsName;
+      }
     } catch {
       // fall through
     }
   }
-  return `${os.type()} ${os.release()}`;
+  cachedOsName = `${os.type()} ${os.release()}`;
+  return cachedOsName;
 }
 
 function readDiskStats(targetPath) {
@@ -48,6 +69,7 @@ function readDiskStats(targetPath) {
 
 /**
  * Returns real, live host vitals (zero fabricated telemetry).
+ * Uses a single batched systemctl call on Linux to minimize process spawns.
  */
 export function getServerVitals({ dataDir = process.cwd() } = {}) {
   const totalMem = os.totalmem();
@@ -56,14 +78,19 @@ export function getServerVitals({ dataDir = process.cwd() } = {}) {
   const load = os.loadavg().map((n) => Number(n.toFixed(2)));
   const disk = readDiskStats(fs.existsSync(dataDir) ? dataDir : os.homedir());
 
-  const services =
-    process.platform === 'linux'
-      ? {
-          polarisWeb: checkUserService('polaris-web.service'),
-          syncthing: checkUserService('syncthing.service'),
-          alieDaemon: checkUserService('antigravity-cli-daemon.service'),
-        }
-      : null;
+  let services = null;
+  if (process.platform === 'linux') {
+    const statuses = checkUserServices([
+      'polaris-web.service',
+      'syncthing.service',
+      'antigravity-cli-daemon.service',
+    ]);
+    services = {
+      polarisWeb: statuses['polaris-web.service'],
+      syncthing: statuses['syncthing.service'],
+      alieDaemon: statuses['antigravity-cli-daemon.service'],
+    };
+  }
 
   return {
     hostname: os.hostname(),

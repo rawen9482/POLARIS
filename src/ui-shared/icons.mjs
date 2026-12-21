@@ -30,6 +30,8 @@ const ICON_PATHS = {
   eye: '<path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.5"/>',
   arrowRight: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   decision: '<circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="6.5" r="2.5"/><circle cx="12" cy="17.5" r="2.5"/><path d="M8.5 8.2L11 15.2M15.5 8.2L13 15.2"/>',
+  play: '<polygon points="7 5 19 12 7 19 7 5"/>',
+  server: '<rect x="3.5" y="4.5" width="17" height="6" rx="1"/><rect x="3.5" y="13.5" width="17" height="6" rx="1"/><circle cx="7" cy="7.5" r="0.8" fill="currentColor"/><circle cx="7" cy="16.5" r="0.8" fill="currentColor"/>',
 };
 
 export function icon(name, { size = 16, className = '' } = {}) {
@@ -39,9 +41,10 @@ export function icon(name, { size = 16, className = '' } = {}) {
 
 export function polarisBrandMark({ size = 28 } = {}) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 40 40" fill="none" aria-hidden="true">
-    <rect x="1.5" y="1.5" width="37" height="37" rx="9" fill="rgba(225,29,72,0.10)" stroke="rgba(225,29,72,0.45)" stroke-width="1.2"/>
-    <circle cx="20" cy="20" r="12.5" stroke="rgba(255,255,255,0.22)" stroke-width="1" stroke-dasharray="3 3"/>
-    <path d="M20 6.5L22.6 17.4L33.5 20L22.6 22.6L20 33.5L17.4 22.6L6.5 20L17.4 17.4L20 6.5Z" fill="#e11d48"/>
-    <circle cx="20" cy="20" r="2.6" fill="#090b10"/>
+    <rect x="1.5" y="1.5" width="37" height="37" rx="9" fill="#080B12" stroke="rgba(66,200,255,0.45)" stroke-width="1.25"/>
+    <circle cx="20" cy="20" r="13" stroke="rgba(66,200,255,0.42)" stroke-width="1.1" stroke-dasharray="4 3"/>
+    <path d="M20 6.5L22.5 17.5L33.5 20L22.5 22.5L20 33.5L17.5 22.5L6.5 20L17.5 17.5L20 6.5Z" fill="rgba(66,200,255,0.22)" stroke="#42C8FF" stroke-width="1.3"/>
+    <circle cx="20" cy="20" r="3" fill="#080B12" stroke="#42C8FF" stroke-width="1.2"/>
+    <circle cx="20" cy="20" r="1.4" fill="#FF405C"/>
   </svg>`;
 }

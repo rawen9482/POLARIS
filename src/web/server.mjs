@@ -64,11 +64,12 @@ const COOKIE_NAME = 'polaris_session';
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MiB
 
 const PWA_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
-  <rect width="128" height="128" rx="28" fill="#050609"/>
-  <rect x="6" y="6" width="116" height="116" rx="23" fill="none" stroke="rgba(225,29,72,0.5)" stroke-width="3"/>
-  <circle cx="64" cy="64" r="42" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2.5" stroke-dasharray="8 8"/>
-  <path d="M64 16 L73 55 L112 64 L73 73 L64 112 L55 73 L16 64 L55 55 Z" fill="#e11d48"/>
-  <circle cx="64" cy="64" r="8" fill="#050609" stroke="#ff2e5b" stroke-width="3"/>
+  <rect width="128" height="128" rx="28" fill="#080B12"/>
+  <rect x="6" y="6" width="116" height="116" rx="23" fill="none" stroke="rgba(66,200,255,0.45)" stroke-width="3"/>
+  <circle cx="64" cy="64" r="42" fill="none" stroke="rgba(66,200,255,0.42)" stroke-width="2.5" stroke-dasharray="9 7"/>
+  <path d="M64 16 L73 55 L112 64 L73 73 L64 112 L55 73 L16 64 L55 55 Z" fill="rgba(66,200,255,0.22)" stroke="#42C8FF" stroke-width="3"/>
+  <circle cx="64" cy="64" r="9" fill="#080B12" stroke="#42C8FF" stroke-width="3"/>
+  <circle cx="64" cy="64" r="4" fill="#FF405C"/>
 </svg>`;
 
 const WEB_MANIFEST = JSON.stringify(
@@ -78,8 +79,8 @@ const WEB_MANIFEST = JSON.stringify(
     description: 'Personal AI Command Center powered by ALIE — Windesheim HBO-ICT, Python self-study, tasks, and knowledge vault.',
     start_url: '/',
     display: 'standalone',
-    background_color: '#050609',
-    theme_color: '#050609',
+    background_color: '#080B12',
+    theme_color: '#080B12',
     icons: [
       {
         src: '/icon.svg',

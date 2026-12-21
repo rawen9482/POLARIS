@@ -1,8 +1,10 @@
 /**
- * High-DPI Canvas Visual Engine for ALIE // POLARIS OS.
- * - mountOrbitCore: Living concentric orbital intelligence engine (Home & Login Gate)
- * - mountWaveformSignal: Harmonic crimson filament signal (Telemetry workspace)
- * Both strictly respect prefers-reduced-motion and clean up RAF listeners on unmount.
+ * High-DPI Canvas Engine for POLARIS OS (Dual-Color Obsidian / Electric Blue / Crimson).
+ * - mountOrbitCore: Precision concentric AI core inspired by futuristic HUD telemetry
+ *   with an original POLARIS North Star compass, dual-color electric-blue intelligence
+ *   rings, and restrained crimson command nucleus. Only reflects real application states.
+ * - mountWaveformSignal: Dual-carrier harmonic telemetry signal for 04 TELEMETRY.
+ * Strictly respects prefers-reduced-motion and cleans up RAF & event listeners cleanly.
  */
 
 const reducedMotion = () =>
@@ -27,7 +29,7 @@ export function mountOrbitCore(canvas, { status = 'nominal', interactive = true,
 
   function resize() {
     const rect = canvas.getBoundingClientRect();
-    const cssSize = Math.max(Math.min(rect.width || 300, rect.height || 300), 140);
+    const cssSize = Math.max(Math.min(rect.width || 292, rect.height || 292), 140);
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = Math.round(cssSize * dpr);
     canvas.height = Math.round(cssSize * dpr);
@@ -50,8 +52,8 @@ export function mountOrbitCore(canvas, { status = 'nominal', interactive = true,
     if (!rect.width || !rect.height) return;
     const nx = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
     const ny = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
-    targetTiltX = Math.max(-1, Math.min(1, nx)) * 8;
-    targetTiltY = Math.max(-1, Math.min(1, ny)) * 8;
+    targetTiltX = Math.max(-1, Math.min(1, nx)) * 6;
+    targetTiltY = Math.max(-1, Math.min(1, ny)) * 6;
   }
 
   function handleLeave() {
@@ -77,145 +79,224 @@ export function mountOrbitCore(canvas, { status = 'nominal', interactive = true,
     const light = isLight();
     const cx = size / 2;
     const cy = size / 2;
-    const rBase = size * 0.44;
+    const R = size * 0.455;
 
     tiltX += (targetTiltX - tiltX) * 0.08;
     tiltY += (targetTiltY - tiltY) * 0.08;
-    pulse *= 0.92;
+    pulse *= 0.91;
 
     ctx.clearRect(0, 0, size, size);
 
-    const accentHex = status === 'attention' ? '#f59e0b' : '#ff2a55';
-    const accentRgb = status === 'attention' ? '245, 158, 11' : '225, 29, 72';
-    const inkRgb = light ? '15, 23, 42' : '241, 245, 249';
-    const speedMult = status === 'syncing' ? 4.8 : status === 'error' ? 2.2 : 1;
+    // Dual-color palette anchored strictly to POLARIS design tokens
+    const blueHex = light ? '#0284c7' : '#42C8FF';
+    const blueRgb = light ? '2, 132, 199' : '66, 200, 255';
+    const deepBlueRgb = light ? '20, 125, 206' : '20, 125, 206';
+    const crimsonHex = light ? '#C51F3A' : '#FF405C';
+    const crimsonRgb = light ? '197, 31, 58' : '255, 64, 92';
+    const warnHex = '#F59E0B';
+    const warnRgb = '245, 158, 11';
+    const inkRgb = light ? '15, 23, 42' : '234, 242, 255';
 
-    // 1. Atmospheric radial illumination
+    // Real state mapping: only accelerate or shift hue on genuine system states
+    const isError = status === 'error';
+    const isAttention = status === 'attention';
+    const isThinking = status === 'thinking';
+    const isSyncing = status === 'syncing';
+
+    const primaryHex = isError ? crimsonHex : isAttention ? warnHex : blueHex;
+    const primaryRgb = isError ? crimsonRgb : isAttention ? warnRgb : blueRgb;
+    const secondaryHex = isError ? crimsonHex : crimsonHex;
+    const secondaryRgb = crimsonRgb;
+    const speed = isSyncing ? 3.8 : isThinking ? 3.0 : isError ? 1.8 : 1.0;
+
+    // 1. Controlled atmospheric core illumination (electric blue outer, restrained crimson center)
     const halo = ctx.createRadialGradient(
-      cx + tiltX * 0.6,
-      cy + tiltY * 0.6,
-      rBase * 0.06,
+      cx + tiltX * 0.45,
+      cy + tiltY * 0.45,
+      R * 0.04,
       cx,
       cy,
-      rBase * 1.12,
+      R * 1.06,
     );
-    halo.addColorStop(0, `rgba(${accentRgb}, ${(light ? 0.22 : 0.36) + pulse * 0.3})`);
-    halo.addColorStop(0.38, `rgba(${accentRgb}, ${light ? 0.07 : 0.12})`);
-    halo.addColorStop(1, `rgba(${accentRgb}, 0)`);
+    halo.addColorStop(0, `rgba(${isError ? crimsonRgb : blueRgb}, ${(light ? 0.16 : 0.24) + pulse * 0.2})`);
+    halo.addColorStop(0.42, `rgba(${deepBlueRgb}, ${light ? 0.06 : 0.11})`);
+    halo.addColorStop(1, `rgba(${deepBlueRgb}, 0)`);
     ctx.fillStyle = halo;
     ctx.beginPath();
-    ctx.arc(cx, cy, rBase * 1.12, 0, Math.PI * 2);
+    ctx.arc(cx, cy, R * 1.06, 0, Math.PI * 2);
     ctx.fill();
 
-    // Pulse ripple ring on click
+    // Subtle click/pulse shockwave
     if (pulse > 0.03) {
-      const rippleR = rBase * (0.28 + (1 - pulse) * 0.78);
-      ctx.strokeStyle = `rgba(${accentRgb}, ${pulse * 0.75})`;
-      ctx.lineWidth = 1.6;
+      const rippleR = R * (0.24 + (1 - pulse) * 0.74);
+      ctx.strokeStyle = `rgba(${crimsonRgb}, ${pulse * 0.65})`;
+      ctx.lineWidth = 1.4;
       ctx.beginPath();
       ctx.arc(cx, cy, rippleR, 0, Math.PI * 2);
       ctx.stroke();
     }
 
-    // 2. Outer calibrated degree reticle
+    // 2. Outer calibrated degree reticle (72 precision ticks + cardinal markers)
     ctx.save();
-    ctx.translate(cx + tiltX * 0.25, cy + tiltY * 0.25);
-    ctx.rotate(t * 0.00014 * speedMult);
+    ctx.translate(cx + tiltX * 0.2, cy + tiltY * 0.2);
+
+    // Static outer technical frame ring + cardinal brackets
+    ctx.strokeStyle = `rgba(${primaryRgb}, ${light ? 0.22 : 0.18})`;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(0, 0, R * 0.99, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Slow rotating tick scale
+    ctx.rotate(t * 0.00011 * speed);
     const ticks = 72;
     for (let i = 0; i < ticks; i += 1) {
       const a = (i / ticks) * Math.PI * 2;
+      const cardinal = i % 18 === 0;
       const major = i % 6 === 0;
-      ctx.strokeStyle = `rgba(${inkRgb}, ${major ? 0.28 : 0.09})`;
-      ctx.lineWidth = major ? 1.25 : 0.75;
+      const rIn = R * (cardinal ? 0.87 : major ? 0.9 : 0.935);
+      const rOut = R * 0.975;
+      ctx.strokeStyle = cardinal
+        ? `rgba(${primaryRgb}, 0.72)`
+        : major
+          ? `rgba(${inkRgb}, 0.28)`
+          : `rgba(${inkRgb}, 0.1)`;
+      ctx.lineWidth = cardinal ? 1.5 : major ? 1.1 : 0.75;
       ctx.beginPath();
-      ctx.moveTo(Math.cos(a) * (rBase * 0.91), Math.sin(a) * (rBase * 0.91));
-      ctx.lineTo(Math.cos(a) * (rBase * (major ? 0.99 : 0.95)), Math.sin(a) * (rBase * (major ? 0.99 : 0.95)));
+      ctx.moveTo(Math.cos(a) * rIn, Math.sin(a) * rIn);
+      ctx.lineTo(Math.cos(a) * rOut, Math.sin(a) * rOut);
       ctx.stroke();
     }
-    // Primary luminous telemetry arc
-    ctx.strokeStyle = accentHex;
-    ctx.lineWidth = 2;
-    ctx.lineCap = 'round';
+
+    // Primary electric-blue telemetry arc
+    ctx.strokeStyle = primaryHex;
+    ctx.lineWidth = 2.1;
+    ctx.lineCap = 'butt';
     ctx.beginPath();
-    ctx.arc(0, 0, rBase * 0.85, -0.5, 1.05);
+    ctx.arc(0, 0, R * 0.84, -0.75, 0.95);
     ctx.stroke();
 
-    // Subtle secondary opposite arc
-    ctx.strokeStyle = `rgba(${inkRgb}, 0.22)`;
-    ctx.lineWidth = 1;
+    // Restrained opposing crimson command arc
+    ctx.strokeStyle = `rgba(${secondaryRgb}, ${isThinking || isError ? 0.92 : 0.68})`;
+    ctx.lineWidth = 1.75;
     ctx.beginPath();
-    ctx.arc(0, 0, rBase * 0.85, Math.PI - 0.3, Math.PI + 0.75);
+    ctx.arc(0, 0, R * 0.84, Math.PI - 0.45, Math.PI + 0.55);
     ctx.stroke();
     ctx.restore();
 
-    // 3. Mid counter-rotating dashed orbital track + orbiting beacon
+    // 3. Segmented JARVIS-inspired concentric telemetry blocks (12 precision arcs)
     ctx.save();
-    ctx.translate(cx + tiltX * 0.5, cy + tiltY * 0.5);
-    ctx.rotate(-t * 0.00028 * speedMult);
-    ctx.setLineDash([3, 7]);
-    ctx.strokeStyle = `rgba(${inkRgb}, 0.2)`;
+    ctx.translate(cx + tiltX * 0.42, cy + tiltY * 0.42);
+    ctx.rotate(-t * 0.00022 * speed);
+    const segs = 12;
+    const gap = 0.085;
+    const step = (Math.PI * 2) / segs;
+    for (let i = 0; i < segs; i += 1) {
+      const a0 = i * step + gap;
+      const a1 = (i + 1) * step - gap;
+      const isCrimsonSeg = i === 0 || (isThinking && i === 6) || (isError && i % 3 === 0);
+      const isActiveSeg = i % 3 === 1 || i % 4 === 2;
+      ctx.strokeStyle = isCrimsonSeg
+        ? `rgba(${secondaryRgb}, 0.72)`
+        : isActiveSeg
+          ? `rgba(${primaryRgb}, 0.48)`
+          : `rgba(${inkRgb}, 0.12)`;
+      ctx.lineWidth = isCrimsonSeg || isActiveSeg ? 3.4 : 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, R * 0.72, a0, a1);
+      ctx.stroke();
+    }
+
+    // Thin inner orbital track + orbiting intelligence beacon
+    ctx.setLineDash([2.5, 5.5]);
+    ctx.strokeStyle = `rgba(${primaryRgb}, 0.3)`;
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.arc(0, 0, rBase * 0.65, 0, Math.PI * 2);
+    ctx.arc(0, 0, R * 0.58, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
 
-    ctx.strokeStyle = `rgba(${accentRgb}, 0.82)`;
-    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = `rgba(${primaryRgb}, 0.82)`;
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.arc(0, 0, rBase * 0.65, 0.4, 2.15);
+    ctx.arc(0, 0, R * 0.58, 0.35, 1.85);
     ctx.stroke();
 
-    const bx = Math.cos(2.15) * (rBase * 0.65);
-    const by = Math.sin(2.15) * (rBase * 0.65);
-    ctx.fillStyle = accentHex;
+    const bx = Math.cos(1.85) * (R * 0.58);
+    const by = Math.sin(1.85) * (R * 0.58);
+    ctx.fillStyle = primaryHex;
     ctx.beginPath();
-    ctx.arc(bx, by, 3.2, 0, Math.PI * 2);
+    ctx.arc(bx, by, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Opposing crimson command node on inner track
+    const rx = Math.cos(Math.PI + 1.85) * (R * 0.58);
+    const ry = Math.sin(Math.PI + 1.85) * (R * 0.58);
+    ctx.fillStyle = secondaryHex;
+    ctx.beginPath();
+    ctx.arc(rx, ry, 2.3, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
 
-    // 4. Inner breathing Polaris compass lattice
-    const breath = 1 + Math.sin(t * 0.002) * 0.035 + pulse * 0.12;
+    // 4. Inner breathing POLARIS 4-point North Star compass inside geometric ring
+    const breath = 1 + Math.sin(t * 0.0018) * 0.028 + pulse * 0.09;
     ctx.save();
-    ctx.translate(cx + tiltX * 0.85, cy + tiltY * 0.85);
+    ctx.translate(cx + tiltX * 0.72, cy + tiltY * 0.72);
     ctx.scale(breath, breath);
-    ctx.rotate(t * 0.00042 * speedMult);
 
-    ctx.strokeStyle = `rgba(${accentRgb}, 0.45)`;
-    ctx.lineWidth = 1;
+    // Subtle static inner ring
+    ctx.strokeStyle = `rgba(${primaryRgb}, 0.38)`;
+    ctx.lineWidth = 1.1;
     ctx.beginPath();
-    ctx.arc(0, 0, rBase * 0.44, 0, Math.PI * 2);
+    ctx.arc(0, 0, R * 0.43, 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.fillStyle = `rgba(${accentRgb}, ${light ? 0.14 : 0.19})`;
-    ctx.strokeStyle = `rgba(${accentRgb}, 0.85)`;
-    ctx.lineWidth = 1.25;
+    // Rotating subtle technical crosshairs
+    ctx.save();
+    ctx.rotate(t * 0.00028 * speed);
+    ctx.strokeStyle = `rgba(${inkRgb}, 0.14)`;
+    ctx.lineWidth = 0.8;
+    for (let i = 0; i < 4; i += 1) {
+      const a = (i * Math.PI) / 2 + Math.PI / 4;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * (R * 0.22), Math.sin(a) * (R * 0.22));
+      ctx.lineTo(Math.cos(a) * (R * 0.43), Math.sin(a) * (R * 0.43));
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Original POLARIS 4-point star (upright with subtle breathing, electric blue outline)
+    ctx.fillStyle = `rgba(${primaryRgb}, ${light ? 0.12 : 0.14})`;
+    ctx.strokeStyle = primaryHex;
+    ctx.lineWidth = 1.35;
     ctx.beginPath();
     for (let i = 0; i < 8; i += 1) {
-      const a = (i / 8) * Math.PI * 2;
-      const rad = i % 2 === 0 ? rBase * 0.42 : rBase * 0.14;
-      if (i === 0) ctx.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
-      else ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+      const a = -Math.PI / 2 + (i / 8) * Math.PI * 2;
+      const rad = i % 2 === 0 ? R * 0.4 : R * 0.125;
+      const px = Math.cos(a) * rad;
+      const py = Math.sin(a) * rad;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
     }
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
     ctx.restore();
 
-    // 5. Obsidian nucleus with luminous crimson core
+    // 5. Obsidian aperture nucleus with electric-blue rim & restrained crimson power center
     ctx.save();
-    ctx.translate(cx + tiltX, cy + tiltY);
-    ctx.fillStyle = light ? '#ffffff' : '#050609';
-    ctx.strokeStyle = accentHex;
-    ctx.lineWidth = 2;
+    ctx.translate(cx + tiltX * 0.9, cy + tiltY * 0.9);
+    ctx.fillStyle = light ? '#ffffff' : '#080B12';
+    ctx.strokeStyle = primaryHex;
+    ctx.lineWidth = 1.75;
     ctx.beginPath();
-    ctx.arc(0, 0, rBase * 0.11, 0, Math.PI * 2);
+    ctx.arc(0, 0, R * 0.125, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = accentHex;
+    ctx.fillStyle = secondaryHex;
     ctx.beginPath();
-    ctx.arc(0, 0, rBase * 0.044 + pulse * 3, 0, Math.PI * 2);
+    ctx.arc(0, 0, R * 0.05 + pulse * 2.5, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
 
@@ -250,7 +331,7 @@ export function mountWaveformSignal(canvas, { status = 'nominal' } = {}) {
   function resize() {
     const rect = canvas.getBoundingClientRect();
     const w = Math.max(rect.width || 360, 200);
-    const h = Math.max(rect.height || 86, 68);
+    const h = Math.max(rect.height || 82, 66);
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = Math.round(w * dpr);
     canvas.height = Math.round(h * dpr);
@@ -275,11 +356,17 @@ export function mountWaveformSignal(canvas, { status = 'nominal' } = {}) {
     const light = isLight();
     ctx.clearRect(0, 0, w, h);
 
-    const rgb = status === 'attention' ? '245, 158, 11' : '225, 29, 72';
-    const hot = status === 'attention' ? 'rgba(245, 158, 11, 0.92)' : 'rgba(255, 42, 85, 0.92)';
+    const blueColor = status === 'error'
+      ? 'rgba(255, 64, 92, 0.92)'
+      : status === 'attention'
+        ? 'rgba(245, 158, 11, 0.9)'
+        : 'rgba(66, 200, 255, 0.92)';
+    const crimsonColor = status === 'attention'
+      ? 'rgba(245, 158, 11, 0.42)'
+      : 'rgba(255, 64, 92, 0.52)';
 
-    // Hairline center axis
-    ctx.strokeStyle = light ? 'rgba(15, 23, 42, 0.12)' : 'rgba(255, 255, 255, 0.08)';
+    // Subtle technical grid reference axis
+    ctx.strokeStyle = light ? 'rgba(15, 23, 42, 0.12)' : 'rgba(66, 200, 255, 0.12)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(0, mid);
@@ -287,14 +374,14 @@ export function mountWaveformSignal(canvas, { status = 'nominal' } = {}) {
     ctx.stroke();
 
     const layers = [
-      { amp: h * 0.34, freq: 0.017, speed: 0.0014, color: hot, lw: 1.8 },
-      { amp: h * 0.22, freq: 0.027, speed: -0.002, color: `rgba(${rgb}, 0.45)`, lw: 1.2 },
+      { amp: h * 0.32, freq: 0.017, speed: 0.0013, color: blueColor, lw: 1.75 },
+      { amp: h * 0.2, freq: 0.028, speed: -0.0019, color: crimsonColor, lw: 1.25 },
       {
-        amp: h * 0.12,
-        freq: 0.041,
-        speed: 0.0026,
-        color: light ? 'rgba(15, 23, 42, 0.22)' : 'rgba(241, 245, 249, 0.22)',
-        lw: 0.9,
+        amp: h * 0.11,
+        freq: 0.043,
+        speed: 0.0024,
+        color: light ? 'rgba(15, 23, 42, 0.18)' : 'rgba(234, 242, 255, 0.2)',
+        lw: 0.85,
       },
     ];
 
@@ -309,7 +396,7 @@ export function mountWaveformSignal(canvas, { status = 'nominal' } = {}) {
           Math.sin(x * l.freq + t * l.speed) *
             l.amp *
             env *
-            (0.72 + 0.28 * Math.cos(x * 0.009 - t * 0.001));
+            (0.74 + 0.26 * Math.cos(x * 0.009 - t * 0.001));
         if (x === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }

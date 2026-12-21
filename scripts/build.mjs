@@ -102,12 +102,13 @@ if (installPlugin) {
   };
   fs.writeFileSync(path.join(pluginDir, 'mcp_config.json'), `${JSON.stringify(mcpConfig, null, 2)}\n`, 'utf8');
 
-  // High-contrast Obsidian & Crimson SVG logo (square 128x128 with ~10% margin)
+  // High-contrast Dual-Color Obsidian / Electric Blue / Crimson SVG logo (square 128x128)
   const logoSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
-  <rect x="12" y="12" width="104" height="104" rx="24" fill="#090B11" stroke="#E11D48" stroke-width="4"/>
-  <circle cx="64" cy="64" r="36" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="2" stroke-dasharray="6 6"/>
-  <path d="M64 22 L72 56 L106 64 L72 72 L64 106 L56 72 L22 64 L56 56 Z" fill="#E11D48"/>
-  <circle cx="64" cy="64" r="7" fill="#090B11" stroke="#FF2E5B" stroke-width="2.5"/>
+  <rect x="12" y="12" width="104" height="104" rx="24" fill="#080B12" stroke="#42C8FF" stroke-width="3.5"/>
+  <circle cx="64" cy="64" r="36" fill="none" stroke="rgba(66,200,255,0.45)" stroke-width="2" stroke-dasharray="7 6"/>
+  <path d="M64 22 L72 56 L106 64 L72 72 L64 106 L56 72 L22 64 L56 56 Z" fill="rgba(66,200,255,0.22)" stroke="#42C8FF" stroke-width="3"/>
+  <circle cx="64" cy="64" r="8" fill="#080B12" stroke="#42C8FF" stroke-width="2.5"/>
+  <circle cx="64" cy="64" r="3.5" fill="#FF405C"/>
 </svg>
 `;
   fs.writeFileSync(path.join(pluginDir, 'assets', 'logo.svg'), logoSvg, 'utf8');
