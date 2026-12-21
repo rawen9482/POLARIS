@@ -17,6 +17,8 @@ export function resolveDropDir({ customDir = process.env.POLARIS_DROP_DIR || '' 
   if (process.platform === 'win32') {
     return path.join(os.homedir(), 'Documents', 'POLARIS-Drop');
   }
+  const homeDrop = path.join(os.homedir(), 'POLARIS-Drop');
+  if (fs.existsSync(homeDrop)) return homeDrop;
   return path.join(os.homedir(), 'Sync', 'POLARIS-Drop');
 }
 
