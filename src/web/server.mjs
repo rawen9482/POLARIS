@@ -605,6 +605,7 @@ export function createPolarisWebServer({
             const result = await runner.runTurn({
               sessionId: session.id,
               prompt,
+              mode: session.mode,
               conversationId: session.agyConversationId || '',
               onEvent: (ev) => {
                 if (ev.type === 'init' && ev.conversationId) {

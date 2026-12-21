@@ -809,7 +809,8 @@ export function createPolarisApp({ root, bridge }) {
             <button class="btn btn-sm btn-primary" data-action="run-cmd">Execute</button>
           </div>
           <div class="cmd-chips">
-            ${bridge.canMessageAlie ? `<button class="cmd-chip" data-action="ask-briefing">${icon('spark', { size: 11 })} Daily Briefing</button>` : ''}
+            ${bridge.canMessageAlie ? `<button class="cmd-chip" data-action="ask-next-prep">${icon('target', { size: 11 })} Volgende Les Voorbereiden</button>` : ''}
+            ${bridge.canMessageAlie ? `<button class="cmd-chip" data-action="ask-briefing">${icon('spark', { size: 11 })} Dagelijkse Briefing</button>` : ''}
             <button class="cmd-chip" data-action="sync-timetable">${icon('sync', { size: 11 })} Sync Timetable</button>
             <button class="cmd-chip" data-action="go-school-results">${icon('award', { size: 11 })} KM1–KM5 Radar</button>
             <button class="cmd-chip" data-action="open-python-course">${icon('book', { size: 11 })} Python M0–M10</button>
@@ -883,6 +884,7 @@ export function createPolarisApp({ root, bridge }) {
                       </div>
                       <div class="stream-actions">
                         <button class="btn btn-sm" data-action="edit-prep" data-uid="${esc(ev.uid)}">${state.editingEventUid === ev.uid ? 'Close' : 'Note'}</button>
+                        ${bridge.canMessageAlie ? `<button class="btn btn-sm btn-primary" data-action="ask-prep" data-topic="${esc(ev.summary)}" data-when="${esc(`${tf.day} ${tf.time}`)}" data-loc="${esc(ev.location || '')}" data-notes="${esc(ev.userPrepNotes || '')}">Voorbereiden</button>` : ''}
                         ${bridge.canMessageAlie ? `<button class="btn btn-sm btn-crimson" data-action="ask-dojo" data-topic="${esc(ev.summary)}">Dojo</button>` : ''}
                       </div>
                     </div>
@@ -1587,10 +1589,10 @@ export function createPolarisApp({ root, bridge }) {
                 <h2>ALIE ONLINE // POLARIS</h2>
                 <p>Connected directly to your live Windesheim timetable, KM1–KM5 scores, 470 school docs, Python M0–M10 curriculum, and Study Dojo mastery tracker.</p>
                 <div class="cmd-chips">
-                  <button class="cmd-chip" data-action="alie-quick-prompt" data-mode="briefing" data-prompt="ALIE, give me a concise POLARIS briefing: active Datapunt focus, upcoming post-holiday Windesheim classes, Python progress, and the single highest-value next step.">${icon('spark', { size: 11 })} Daily Briefing</button>
-                  <button class="cmd-chip" data-action="alie-quick-prompt" data-mode="dojo" data-prompt="ALIE, start an AI Study Dojo session on DP23 (TO & Testplan). Check my POLARIS mastery status and school docs first.">${icon('target', { size: 11 })} Study Dojo: DP23</button>
-                  <button class="cmd-chip" data-action="alie-quick-prompt" data-mode="dojo" data-prompt="ALIE, start a Study Dojo diagnostic on Python M1–M2 (Variables, Strings, Lists & Loops) from Python Crash Course.">${icon('book', { size: 11 })} Python M1–M2</button>
-                  <button class="cmd-chip" data-action="alie-quick-prompt" data-mode="dojo" data-prompt="ALIE, review my KM5 competency results in POLARIS and suggest a focused Study Dojo drill for my weakest axis.">${icon('award', { size: 11 })} KM5 Weakness Drill</button>
+                  <button class="cmd-chip" data-action="alie-quick-prompt" data-mode="prep" data-prompt="Geef me een korte voorbereiding (sneak peek) op mijn eerstvolgende Windesheim-les in POLARIS. Check mijn rooster, Brightspace-documenten en Study Dojo mastery: waar gaat de les over, wat kan ik verwachten, welke bestanden zijn relevant en stel 1 snelle warm-up vraag.">${icon('target', { size: 11 })} Volgende Les Voorbereiden</button>
+                  <button class="cmd-chip" data-action="alie-quick-prompt" data-mode="briefing" data-prompt="ALIE, geef me een korte POLARIS-briefing in het Nederlands: actieve Datapunt-focus, eerstvolgende lessen, Python-voortgang en de belangrijkste volgende stap.">${icon('spark', { size: 11 })} Dagelijkse Briefing</button>
+                  <button class="cmd-chip" data-action="alie-quick-prompt" data-mode="dojo" data-prompt="ALIE, start een AI Study Dojo sessie over DP23 (TO & Testplan). Check eerst mijn POLARIS mastery en relevante schooldocumenten.">${icon('target', { size: 11 })} Study Dojo: DP23</button>
+                  <button class="cmd-chip" data-action="alie-quick-prompt" data-mode="dojo" data-prompt="ALIE, start een korte Study Dojo diagnose over Python M1–M2 (Variabelen, Strings, Lists & Loops) uit Python Crash Course.">${icon('book', { size: 11 })} Python M1–M2</button>
                 </div>
               </div>`
                 : `
@@ -2077,12 +2079,30 @@ export function createPolarisApp({ root, bridge }) {
         await loadTabData('sync');
       } else if (action === 'ask-briefing') {
         await dispatchAliePrompt(
-          'ALIE, give me a concise POLARIS briefing: active Datapunt focus, upcoming post-holiday Windesheim classes, Python progress, and the single highest-value next step.',
+          'ALIE, geef me een korte POLARIS-briefing in het Nederlands: actieve Datapunt-focus, eerstvolgende lessen, Python-voortgang en de belangrijkste volgende stap.',
           { newSession: true, mode: 'briefing' },
+        );
+      } else if (action === 'ask-next-prep') {
+        const nextEv = [...(state.dashboard?.todayClasses || []), ...(state.dashboard?.upcomingClasses || [])][0];
+        const detail = nextEv
+          ? `les "${nextEv.summary}" (${formatDateTime(nextEv.startIso)}${nextEv.location ? `, lokaal ${nextEv.location}` : ''})`
+          : 'mijn eerstvolgende Windesheim-les';
+        await dispatchAliePrompt(
+          `ALIE, gebruik Voorbereidingsmodus voor ${detail}. Check mijn Brightspace-documenten, resultaten en Study Dojo mastery in POLARIS en geef een korte sneak peek: waar gaat de les over, wat kan ik verwachten, welke documenten zijn handig en 1 snelle warm-up vraag.`,
+          { newSession: true, mode: 'prep' },
+        );
+      } else if (action === 'ask-prep') {
+        const topic = btn.dataset.topic || 'deze les';
+        const when = btn.dataset.when || '';
+        const loc = btn.dataset.loc || '';
+        const notes = btn.dataset.notes || '';
+        await dispatchAliePrompt(
+          `ALIE, gebruik Voorbereidingsmodus voor les "${topic}"${when ? ` (${when}${loc ? `, lokaal ${loc}` : ''})` : ''}${notes ? `. Mijn eigen notities: ${notes}` : ''}. Check mijn Brightspace-documenten en Study Dojo mastery in POLARIS en geef een korte sneak peek: waar gaat de les over, wat kan ik verwachten, welke documenten zijn relevant en 1 snelle warm-up vraag.`,
+          { newSession: true, mode: 'prep' },
         );
       } else if (action === 'ask-dojo') {
         await dispatchAliePrompt(
-          `ALIE, start an AI Study Dojo session on "${btn.dataset.topic}". Check my POLARIS mastery status and relevant school materials first.`,
+          `ALIE, start een AI Study Dojo sessie over "${btn.dataset.topic}". Check eerst mijn POLARIS mastery status en relevante schooldocumenten.`,
           { newSession: true, mode: 'dojo' },
         );
       } else if (action === 'alie-new-session') {

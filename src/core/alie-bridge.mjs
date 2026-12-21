@@ -130,7 +130,7 @@ export function createAlieSession(db, { title = 'New ALIE Thread', mode = 'gener
   const now = new Date().toISOString();
   const id = `alie_${crypto.randomBytes(6).toString('hex')}`;
   const cleanTitle = String(title || 'New ALIE Thread').replace(/\s+/g, ' ').trim().slice(0, 72) || 'New ALIE Thread';
-  const cleanMode = ['general', 'dojo', 'briefing'].includes(mode) ? mode : 'general';
+  const cleanMode = ['general', 'dojo', 'briefing', 'prep'].includes(mode) ? mode : 'general';
 
   db.prepare(`
     INSERT INTO alie_sessions (id, agy_conversation_id, title, mode, created_at, updated_at)
@@ -285,7 +285,7 @@ export function createAlieRunner({
     return { canceled: true, sessionId: sid };
   }
 
-  function runTurn({ sessionId, prompt, conversationId = '', onEvent = () => {} }) {
+  function runTurn({ sessionId, prompt, conversationId = '', mode = 'general', onEvent = () => {} }) {
     if (!detected.available || !detected.binPath) {
       return Promise.reject(
         new Error('Antigravity CLI (agy) is not installed on this POLARIS server host.'),
@@ -304,7 +304,14 @@ export function createAlieRunner({
       return Promise.reject(new Error(`Prompt is too long (max ${MAX_PROMPT_CHARS} characters).`));
     }
 
-    const args = ['-p', cleanPrompt, '--output-format', 'stream-json', '--print-timeout', timeout];
+    // Always respond in Dutch inside POLARIS (Windesheim lessons are in Dutch); keep technical terms/code natural.
+    const modeNote =
+      mode === 'prep'
+        ? ' Gebruik Voorbereidingsmodus: geef een korte, overzichtelijke sneak peek van de les (kernonderwerpen, wat je kunt verwachten, gevonden Brightspace-documenten en 1 snelle warm-up vraag).'
+        : '';
+    const cliPrompt = `[POLARIS taalregel: Antwoord uitsluitend in natuurlijk, duidelijk Nederlands. Houd code, commando's en vaste technische termen in het Engels waar dat normaal is.${modeNote}]\n\n${cleanPrompt}`;
+
+    const args = ['-p', cliPrompt, '--output-format', 'stream-json', '--print-timeout', timeout];
     if (model) {
       args.push('--model', model);
     }
