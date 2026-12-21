@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -26,11 +27,43 @@ export function getDefaultWorkspaceRoot(env = process.env) {
   return path.join(os.homedir(), 'Documents', 'Ai engineering');
 }
 
+function pickExistingPath(candidates) {
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return candidates[0];
+}
+
 export function getDefaultSchoolRoots(workspaceRoot = getDefaultWorkspaceRoot()) {
   const docsDir = path.dirname(workspaceRoot);
-  return [
-    { name: 'Brightspace Mirror', path: path.join(workspaceRoot, 'Brightspace Mirror') },
-    { name: 'Personal', path: path.join(workspaceRoot, 'Personal') },
-    { name: 'School Datapunten', path: path.join(docsDir, 'School Datapunten') },
+  const schoolDir = path.join(workspaceRoot, 'School');
+  const roots = [
+    {
+      name: 'Brightspace Mirror',
+      path: pickExistingPath([
+        path.join(schoolDir, 'Brightspace Mirror'),
+        path.join(workspaceRoot, 'Brightspace Mirror'),
+      ]),
+    },
+    {
+      name: 'Personal',
+      path: pickExistingPath([
+        path.join(schoolDir, 'Personal'),
+        path.join(workspaceRoot, 'Personal'),
+      ]),
+    },
+    {
+      name: 'School Datapunten',
+      path: pickExistingPath([
+        path.join(schoolDir, 'Datapunten'),
+        path.join(docsDir, 'School Datapunten'),
+      ]),
+    },
   ];
+
+  const schooljaar1 = path.join(schoolDir, 'Schooljaar 1');
+  if (fs.existsSync(schooljaar1)) {
+    roots.push({ name: 'Schooljaar 1', path: schooljaar1 });
+  }
+  return roots;
 }
