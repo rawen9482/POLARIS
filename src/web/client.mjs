@@ -141,6 +141,7 @@ const bridge = {
   listMastery: (query) => api('/api/vault/mastery', { query }),
   upsertMastery: (body) => api('/api/vault/mastery', { method: 'POST', body }),
   getSyncStatus: (query) => api('/api/sync/status', { query }),
+  getServerVitals: () => api('/api/system/vitals'),
   setTimetableUrl: (url) => api('/api/system/timetable-url', { method: 'POST', body: { url } }),
   createBackup: () => api('/api/system/backup', { method: 'POST', body: {} }),
   exportSnapshot: () => api('/api/system/export', { method: 'POST' }),

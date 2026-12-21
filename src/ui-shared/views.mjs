@@ -239,6 +239,7 @@ export function createPolarisApp({ root, bridge }) {
     showMasteryForm: false,
     mastery: [],
     syncStatus: null,
+    serverVitals: null,
 
     alieSessions: [],
     alieActiveSession: null,
@@ -356,7 +357,12 @@ export function createPolarisApp({ root, bridge }) {
         state.notes = notesRes.notes || [];
         state.mastery = masteryRes.items || [];
       } else if (tab === 'sync') {
-        state.syncStatus = await bridge.getSyncStatus({ historyLimit: 20 });
+        const [syncRes, vitalsRes] = await Promise.all([
+          bridge.getSyncStatus({ historyLimit: 20 }),
+          bridge.getServerVitals ? bridge.getServerVitals().catch(() => null) : Promise.resolve(null),
+        ]);
+        state.syncStatus = syncRes;
+        state.serverVitals = vitalsRes?.vitals || null;
       } else if (tab === 'alie' && bridge.hasEmbeddedAlie) {
         const res = await bridge.listAlieSessions();
         state.alieSessions = res.sessions || [];
@@ -1463,6 +1469,53 @@ export function createPolarisApp({ root, bridge }) {
             </table>
           </div>
         </section>
+
+        ${
+          state.serverVitals
+            ? (() => {
+                const v = state.serverVitals;
+                const fmtGb = (b) => (b / (1024 ** 3)).toFixed(1);
+                const fmtUp = (sec) => {
+                  const d = Math.floor(sec / 86400);
+                  const h = Math.floor((sec % 86400) / 3600);
+                  const m = Math.floor((sec % 3600) / 60);
+                  return d > 0 ? `${d}d ${h}h ${m}m` : `${h}h ${m}m`;
+                };
+                const memPct = v.memory.totalBytes > 0 ? Math.round((v.memory.usedBytes / v.memory.totalBytes) * 100) : 0;
+                const diskPct = v.disk?.totalBytes ? Math.round((v.disk.usedBytes / v.disk.totalBytes) * 100) : 0;
+                const svcTag = (st) =>
+                  `<span class="tag ${st === 'active' ? 'tag-ok' : st === 'n/a' ? '' : 'tag-danger'}">${esc(st)}</span>`;
+                return `
+        <section class="mono-band">
+          <div class="band-header">
+            <span class="band-kicker">${icon('shield', { size: 14 })} 04.D // LIVE FLEET VITALS (${esc(v.hostname)})</span>
+            <span class="band-meta">${esc(v.osName)} &middot; NODE ${esc(v.nodeVersion)} &middot; UP ${esc(fmtUp(v.uptimeSeconds))}</span>
+          </div>
+          <div class="mono-split even" style="border-top:1px solid var(--line-faint);">
+            <div class="mono-col" style="padding:14px 0;">
+              <div class="hud-line"><span>CPU Load (1m / 5m / 15m)</span><strong class="mono">${v.loadAvg.join(' / ')} (${v.cpuCount} threads)</strong></div>
+              <div class="hud-line"><span>Memory</span><strong class="mono">${fmtGb(v.memory.usedBytes)} / ${fmtGb(v.memory.totalBytes)} GiB (${memPct}%)</strong></div>
+              ${
+                v.disk
+                  ? `<div class="hud-line"><span>Storage (data volume)</span><strong class="mono">${fmtGb(v.disk.freeBytes)} GiB free / ${fmtGb(v.disk.totalBytes)} GiB (${diskPct}% used)</strong></div>`
+                  : ''
+              }
+            </div>
+            <div class="mono-col" style="padding:14px 0 14px 20px;">
+              ${
+                v.services
+                  ? `
+              <div class="hud-line"><span>polaris-web.service</span>${svcTag(v.services.polarisWeb)}</div>
+              <div class="hud-line"><span>syncthing.service</span>${svcTag(v.services.syncthing)}</div>
+              <div class="hud-line"><span>antigravity-cli-daemon</span>${svcTag(v.services.alieDaemon)}</div>`
+                  : `<div class="hud-line"><span>Service checks</span><span class="band-meta">Available on Linux server host</span></div>`
+              }
+            </div>
+          </div>
+        </section>`;
+              })()
+            : ''
+        }
       </div>
     `;
   }
