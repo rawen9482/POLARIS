@@ -21,6 +21,11 @@ import {
 import { PolarisRemoteClient } from '../core/remote-client.mjs';
 import { scanSchoolDocuments, searchSchoolDocuments } from '../core/school-indexer.mjs';
 import {
+  listDropFiles,
+  resolveDropDir,
+  transferFileToDrop,
+} from '../core/syncthing-drop.mjs';
+import {
   getRemoteServerConfigInternal,
   getTimetableUrlStatus,
   setTimetableUrl,
@@ -404,6 +409,53 @@ export function createPolarisServer({
           `Found ${res.documents.length} matching school docs (out of ${res.totalCount} indexed).\n${top}`,
           res,
         );
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_transfer_file',
+    {
+      title: 'Transfer File via Syncthing Drop',
+      description:
+        'Safely copy (never move/delete) a local document into POLARIS-Drop so Syncthing transfers it through polaris-server to your school laptop. Blocks secrets and database files.',
+      inputSchema: z.object({
+        sourcePath: z.string().describe('Absolute path of the local file to copy into POLARIS-Drop.'),
+        subdir: z.string().optional().describe('Optional subfolder inside POLARIS-Drop (e.g. "DP23" or "Les 3.1").'),
+      }),
+    },
+    async ({ sourcePath, subdir = '' }) => {
+      try {
+        const res = transferFileToDrop(sourcePath, { dropDir: resolveDropDir(), subdir });
+        return okResult(
+          `Copied "${res.filename}" (${(res.sizeBytes / 1024).toFixed(1)} KB, SHA-256 ${res.sha256.slice(0, 12)}…) into ${res.destPath}. Syncthing will sync it via polaris-server to your school laptop.`,
+          res,
+        );
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_list_drop',
+    {
+      title: 'List POLARIS-Drop Transfers',
+      description: 'List files currently staged in the local Syncthing POLARIS-Drop transfer folder.',
+      inputSchema: z.object({
+        limit: z.number().int().min(1).max(100).optional(),
+      }),
+    },
+    async ({ limit = 40 } = {}) => {
+      try {
+        const res = listDropFiles({ dropDir: resolveDropDir(), limit });
+        if (!res.exists || res.files.length === 0) {
+          return okResult(`POLARIS-Drop (${res.dropDir}) is empty.`, res);
+        }
+        const lines = res.files.map((f) => `- ${f.relPath} (${(f.sizeBytes / 1024).toFixed(1)} KB)`).join('\n');
+        return okResult(`POLARIS-Drop (${res.dropDir}) — ${res.files.length} file(s):\n${lines}`, res);
       } catch (err) {
         return errResult(err);
       }

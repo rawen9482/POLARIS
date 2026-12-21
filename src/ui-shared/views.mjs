@@ -240,6 +240,7 @@ export function createPolarisApp({ root, bridge }) {
     mastery: [],
     syncStatus: null,
     serverVitals: null,
+    syncthingInfo: null,
 
     alieSessions: [],
     alieActiveSession: null,
@@ -357,12 +358,14 @@ export function createPolarisApp({ root, bridge }) {
         state.notes = notesRes.notes || [];
         state.mastery = masteryRes.items || [];
       } else if (tab === 'sync') {
-        const [syncRes, vitalsRes] = await Promise.all([
+        const [syncRes, vitalsRes, stRes] = await Promise.all([
           bridge.getSyncStatus({ historyLimit: 20 }),
           bridge.getServerVitals ? bridge.getServerVitals().catch(() => null) : Promise.resolve(null),
+          bridge.getSyncthingInfo ? bridge.getSyncthingInfo().catch(() => null) : Promise.resolve(null),
         ]);
         state.syncStatus = syncRes;
         state.serverVitals = vitalsRes?.vitals || null;
+        state.syncthingInfo = stRes || null;
       } else if (tab === 'alie' && bridge.hasEmbeddedAlie) {
         const res = await bridge.listAlieSessions();
         state.alieSessions = res.sessions || [];
@@ -1513,6 +1516,50 @@ export function createPolarisApp({ root, bridge }) {
                   : `<div class="hud-line"><span>Service checks</span><span class="band-meta">Available on Linux server host</span></div>`
               }
             </div>
+          </div>
+        </section>`;
+              })()
+            : ''
+        }
+
+        ${
+          state.syncthingInfo
+            ? (() => {
+                const st = state.syncthingInfo.syncthing || {};
+                const drop = state.syncthingInfo.drop || { dropDir: '', files: [] };
+                return `
+        <section class="mono-band">
+          <div class="band-header">
+            <span class="band-kicker">${icon('export', { size: 14 })} 04.E // SYNCTHING DROP (${(drop.files || []).length} FILES)</span>
+            <span class="band-meta mono">${esc(drop.dropDir || 'POLARIS-Drop')}</span>
+          </div>
+          ${
+            st.configured && st.reachable
+              ? `<div class="form-row">${(st.peers || [])
+                  .map(
+                    (p) =>
+                      `<span class="tag ${p.connected ? 'tag-ok' : 'tag-warn'}">${esc(p.name)}: ${p.connected ? 'ONLINE' : 'OFFLINE'}</span>`,
+                  )
+                  .join('') || '<span class="band-meta">No peers paired yet.</span>'}</div>`
+              : `<div class="band-meta" style="font-family:var(--font-sans);">Ask ALIE on your gaming PC <em>&ldquo;transfer this document to my school laptop&rdquo;</em> to copy files into <code>POLARIS-Drop</code>.</div>`
+          }
+          <div class="stream-list">
+            ${
+              (drop.files || []).length === 0
+                ? `<div class="empty-hairline">No files staged in POLARIS-Drop yet.</div>`
+                : drop.files
+                    .map(
+                      (f) => `
+                  <div class="stream-row">
+                    <div class="stream-main">
+                      <div class="stream-title mono" style="font-size:11.5px;">${esc(f.relPath)}</div>
+                      <div class="stream-sub"><span>${(f.sizeBytes / 1024).toFixed(1)} KB</span><span class="mono">${esc(formatDateTime(f.modifiedAt))}</span></div>
+                    </div>
+                    <span class="tag tag-info">Staged</span>
+                  </div>`,
+                    )
+                    .join('')
+            }
           </div>
         </section>`;
               })()

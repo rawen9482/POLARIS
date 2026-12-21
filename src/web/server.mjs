@@ -30,6 +30,7 @@ import {
 } from '../core/ical-sync.mjs';
 import { scanSchoolDocuments, searchSchoolDocuments } from '../core/school-indexer.mjs';
 import { getServerVitals } from '../core/server-vitals.mjs';
+import { getSyncthingStatus, listDropFiles, resolveDropDir } from '../core/syncthing-drop.mjs';
 import {
   ensureWebApiToken,
   getKnownSecretValues,
@@ -486,6 +487,14 @@ export function createPolarisWebServer({
 
         if (method === 'GET' && pathname === '/api/system/vitals') {
           return sendJson(res, 200, { ok: true, vitals: getServerVitals({ dataDir }) });
+        }
+
+        if (method === 'GET' && pathname === '/api/system/syncthing') {
+          const [syncthing, drop] = await Promise.all([
+            getSyncthingStatus(),
+            Promise.resolve(listDropFiles({ dropDir: resolveDropDir(), limit: 20 })),
+          ]);
+          return sendJson(res, 200, { ok: true, syncthing, drop });
         }
 
         if (method === 'POST' && pathname === '/api/system/backup') {
