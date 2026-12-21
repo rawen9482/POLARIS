@@ -257,6 +257,7 @@ export function createAlieRunner({
   binPath = null,
   cwd = os.homedir(),
   timeout = '5m',
+  model = process.env.POLARIS_ALIE_MODEL || 'gemini-helium-medium',
   spawnImpl = spawn,
   knownSecretsProvider = () => [],
 } = {}) {
@@ -268,6 +269,7 @@ export function createAlieRunner({
       available: detected.available,
       busy: Boolean(activeRun),
       activeSessionId: activeRun?.sessionId || null,
+      model: model || null,
     };
   }
 
@@ -303,6 +305,9 @@ export function createAlieRunner({
     }
 
     const args = ['-p', cleanPrompt, '--output-format', 'stream-json', '--print-timeout', timeout];
+    if (model) {
+      args.push('--model', model);
+    }
     if (conversationId) {
       args.push('--conversation', conversationId);
     }
