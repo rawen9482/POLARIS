@@ -29,6 +29,7 @@ import {
   updateEventPrepNotes,
 } from '../core/ical-sync.mjs';
 import { scanSchoolDocuments, searchSchoolDocuments } from '../core/school-indexer.mjs';
+import { getSafeFileResponseHeaders, resolveSchoolDocFile } from '../core/school-file-serve.mjs';
 import { getServerVitals } from '../core/server-vitals.mjs';
 import { getSyncthingStatus, listDropFiles, resolveDropDir } from '../core/syncthing-drop.mjs';
 import {
@@ -57,7 +58,7 @@ import {
   upsertMastery,
   upsertNote,
 } from '../core/services/vault.mjs';
-import { getSyncStatus, logActivity } from '../core/sync-log.mjs';
+import { getSyncStatus, logActivity, pruneAuditHistory } from '../core/sync-log.mjs';
 
 const COOKIE_NAME = 'polaris_session';
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MiB
@@ -109,6 +110,14 @@ function timingSafeEqualStr(a, b) {
   return crypto.timingSafeEqual(ba, bb);
 }
 
+function safeDecodeUriComponent(raw) {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
 function parseCookies(cookieHeader) {
   const out = {};
   if (!cookieHeader) return out;
@@ -117,9 +126,55 @@ function parseCookies(cookieHeader) {
     if (idx <= 0) continue;
     const k = part.slice(0, idx).trim();
     const v = part.slice(idx + 1).trim();
-    out[k] = decodeURIComponent(v);
+    const decoded = safeDecodeUriComponent(v);
+    if (decoded !== null) out[k] = decoded;
   }
   return out;
+}
+
+function createLoginRateLimiter({
+  maxFailures = 10,
+  windowMs = 15 * 60 * 1000,
+  maxKeys = 500,
+} = {}) {
+  const records = new Map(); // key -> { count, resetAt }
+
+  function pruneExpired(now) {
+    for (const [k, rec] of records.entries()) {
+      if (rec.resetAt <= now) records.delete(k);
+    }
+    while (records.size > maxKeys) {
+      const oldestKey = records.keys().next().value;
+      records.delete(oldestKey);
+    }
+  }
+
+  return {
+    check(key, now = Date.now()) {
+      const rec = records.get(key);
+      if (!rec) return { blocked: false, retryAfterSec: 0 };
+      if (rec.resetAt <= now) {
+        records.delete(key);
+        return { blocked: false, retryAfterSec: 0 };
+      }
+      if (rec.count >= maxFailures) {
+        return { blocked: true, retryAfterSec: Math.max(1, Math.ceil((rec.resetAt - now) / 1000)) };
+      }
+      return { blocked: false, retryAfterSec: 0 };
+    },
+    recordFailure(key, now = Date.now()) {
+      pruneExpired(now);
+      const rec = records.get(key);
+      if (!rec || rec.resetAt <= now) {
+        records.set(key, { count: 1, resetAt: now + windowMs });
+      } else {
+        rec.count += 1;
+      }
+    },
+    clear(key) {
+      records.delete(key);
+    },
+  };
 }
 
 function signSession(apiToken) {
@@ -169,14 +224,48 @@ function sendJson(res, status, data) {
 }
 
 function loadStaticWebAssets(webDir) {
-  const htmlPath = path.join(webDir, 'public', 'index.html');
-  const cssPath = path.join(webDir, 'public', 'styles.css');
-  const jsPath = path.join(webDir, 'public', 'app.js');
-  return {
-    html: () => fs.readFileSync(htmlPath, 'utf8'),
-    css: () => fs.readFileSync(cssPath, 'utf8'),
-    js: () => fs.readFileSync(jsPath, 'utf8'),
+  const files = {
+    html: path.join(webDir, 'public', 'index.html'),
+    css: path.join(webDir, 'public', 'styles.css'),
+    js: path.join(webDir, 'public', 'app.js'),
   };
+  const cache = new Map();
+
+  function getCached(key) {
+    const filePath = files[key];
+    const st = fs.statSync(filePath);
+    const hit = cache.get(key);
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+      return hit;
+    }
+    const content = fs.readFileSync(filePath);
+    const etag = `W/"${crypto.createHash('sha256').update(content).digest('hex').slice(0, 16)}"`;
+    const entry = { mtimeMs: st.mtimeMs, size: st.size, content, etag };
+    cache.set(key, entry);
+    return entry;
+  }
+
+  return {
+    html: () => getCached('html'),
+    css: () => getCached('css'),
+    js: () => getCached('js'),
+  };
+}
+
+function sendStaticAsset(req, res, contentType, asset) {
+  setSecurityHeaders(res);
+  const ifNoneMatch = String(req.headers['if-none-match'] || '').trim();
+  if (ifNoneMatch && ifNoneMatch === asset.etag) {
+    res.writeHead(304, { ETag: asset.etag, 'Cache-Control': 'no-cache' });
+    res.end();
+    return;
+  }
+  res.writeHead(200, {
+    'Content-Type': contentType,
+    ETag: asset.etag,
+    'Cache-Control': 'no-cache',
+  });
+  res.end(asset.content);
 }
 
 export function createPolarisWebServer({
@@ -190,6 +279,7 @@ export function createPolarisWebServer({
   dailyBackup = false,
   memoryDb = false,
   alieRunner = null,
+  loginRateLimit = {},
 } = {}) {
   const db = openDatabase(dataDir, { memory: memoryDb });
   const tokenInfo = apiToken
@@ -197,6 +287,7 @@ export function createPolarisWebServer({
     : ensureWebApiToken(dataDir);
   const expectedToken = tokenInfo.token;
   const expectedCookie = signSession(expectedToken);
+  const rateLimiter = createLoginRateLimiter(loginRateLimit);
 
   const runner =
     alieRunner ||
@@ -233,23 +324,17 @@ export function createPolarisWebServer({
       const pathname = urlObj.pathname;
       const method = (req.method || 'GET').toUpperCase();
 
-      // Static PWA assets (no private data exposed)
+      // Static PWA assets (no private data exposed; mtime-cached with ETag / 304)
       if (method === 'GET' && pathname === '/') {
-        setSecurityHeaders(res);
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(assets.html());
+        sendStaticAsset(req, res, 'text/html; charset=utf-8', assets.html());
         return;
       }
       if (method === 'GET' && pathname === '/styles.css') {
-        setSecurityHeaders(res);
-        res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' });
-        res.end(assets.css());
+        sendStaticAsset(req, res, 'text/css; charset=utf-8', assets.css());
         return;
       }
       if (method === 'GET' && pathname === '/app.js') {
-        setSecurityHeaders(res);
-        res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
-        res.end(assets.js());
+        sendStaticAsset(req, res, 'application/javascript; charset=utf-8', assets.js());
         return;
       }
       if (method === 'GET' && pathname === '/manifest.webmanifest') {
@@ -277,11 +362,26 @@ export function createPolarisWebServer({
       }
 
       if (method === 'POST' && pathname === '/api/auth/login') {
+        const clientKey =
+          String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() ||
+          req.socket?.remoteAddress ||
+          'unknown';
+        const limitCheck = rateLimiter.check(clientKey);
+        if (limitCheck.blocked) {
+          res.setHeader('Retry-After', String(limitCheck.retryAfterSec));
+          return sendJson(res, 429, {
+            ok: false,
+            error: `Too many failed login attempts. Try again in ${limitCheck.retryAfterSec}s.`,
+          });
+        }
+
         const body = await readJsonBody(req);
         const supplied = String(body.token || '').trim();
         if (!timingSafeEqualStr(supplied, expectedToken)) {
+          rateLimiter.recordFailure(clientKey);
           return sendJson(res, 401, { ok: false, error: 'Invalid access token.' });
         }
+        rateLimiter.clear(clientKey);
         const secureFlag = isHttpsRequest(req) ? '; Secure' : '';
         res.setHeader(
           'Set-Cookie',
@@ -341,8 +441,9 @@ export function createPolarisWebServer({
 
         const prepMatch = pathname.match(/^\/api\/schedule\/([^/]+)\/notes$/);
         if (method === 'PATCH' && prepMatch) {
+          const uid = safeDecodeUriComponent(prepMatch[1]);
+          if (uid === null) return sendJson(res, 400, { ok: false, error: 'Invalid URL encoding.' });
           const body = await readJsonBody(req);
-          const uid = decodeURIComponent(prepMatch[1]);
           return sendJson(res, 200, updateEventPrepNotes(db, uid, body.notes || ''));
         }
 
@@ -361,8 +462,41 @@ export function createPolarisWebServer({
               rootName: urlObj.searchParams.get('rootName') || '',
               ext: urlObj.searchParams.get('ext') || '',
               limit: Number(urlObj.searchParams.get('limit') || 60),
+              includeBlocks: urlObj.searchParams.get('includeBlocks') !== 'false',
             }),
           );
+        }
+
+        const docFileMatch = pathname.match(/^\/api\/school\/docs\/(\d+)\/file$/);
+        if (method === 'GET' && docFileMatch) {
+          const docId = Number(docFileMatch[1]);
+          const row = db
+            .prepare('SELECT id, root_name, rel_path, abs_path, filename FROM school_documents WHERE id = ? AND is_missing = 0')
+            .get(docId);
+          const resolved = resolveSchoolDocFile(row, { schoolRoots });
+          if (!resolved.ok) {
+            return sendJson(res, resolved.status, { ok: false, error: resolved.error });
+          }
+
+          const forceDownload = urlObj.searchParams.get('download') === '1';
+          const headers = getSafeFileResponseHeaders(resolved.filename, resolved.sizeBytes, { forceDownload });
+          res.writeHead(200, headers);
+
+          const stream = fs.createReadStream(resolved.filePath);
+          const cleanup = () => {
+            if (!stream.destroyed) stream.destroy();
+          };
+          res.on('close', cleanup);
+          stream.on('error', () => {
+            cleanup();
+            if (!res.headersSent) {
+              sendJson(res, 500, { ok: false, error: 'Failed to read file stream.' });
+            } else if (!res.writableEnded) {
+              res.end();
+            }
+          });
+          stream.pipe(res);
+          return;
         }
 
         if (method === 'GET' && pathname === '/api/school/results') {
@@ -396,20 +530,23 @@ export function createPolarisWebServer({
 
         const projDetailMatch = pathname.match(/^\/api\/projects\/([^/]+)$/);
         if (method === 'GET' && projDetailMatch) {
-          const id = decodeURIComponent(projDetailMatch[1]);
+          const id = safeDecodeUriComponent(projDetailMatch[1]);
+          if (id === null) return sendJson(res, 400, { ok: false, error: 'Invalid URL encoding.' });
           return sendJson(res, 200, { project: getProject(db, id) });
         }
 
         if (method === 'DELETE' && projDetailMatch) {
-          const id = decodeURIComponent(projDetailMatch[1]);
+          const id = safeDecodeUriComponent(projDetailMatch[1]);
+          if (id === null) return sendJson(res, 400, { ok: false, error: 'Invalid URL encoding.' });
           const ignore = urlObj.searchParams.get('ignoreFutureDiscovery') !== 'false';
           return sendJson(res, 200, deleteProject(db, id, { ignoreFutureDiscovery: ignore }));
         }
 
         const projDecMatch = pathname.match(/^\/api\/projects\/([^/]+)\/decisions$/);
         if (method === 'POST' && projDecMatch) {
+          const projectId = safeDecodeUriComponent(projDecMatch[1]);
+          if (projectId === null) return sendJson(res, 400, { ok: false, error: 'Invalid URL encoding.' });
           const body = await readJsonBody(req);
-          const projectId = decodeURIComponent(projDecMatch[1]);
           return sendJson(res, 200, { decision: logProjectDecision(db, { ...body, projectId }) });
         }
 
@@ -540,7 +677,8 @@ export function createPolarisWebServer({
 
         const alieSessionMatch = pathname.match(/^\/api\/alie\/sessions\/([^/]+)$/);
         if (alieSessionMatch) {
-          const sid = decodeURIComponent(alieSessionMatch[1]);
+          const sid = safeDecodeUriComponent(alieSessionMatch[1]);
+          if (sid === null) return sendJson(res, 400, { ok: false, error: 'Invalid URL encoding.' });
           if (method === 'GET') {
             const session = getAlieSession(db, sid);
             if (!session) return sendJson(res, 404, { ok: false, error: 'ALIE session not found.' });
@@ -683,19 +821,50 @@ export function createPolarisWebServer({
     }
   });
 
-  // Optional 24/7 background tasks for the always-on Ubuntu laptop server
+  // Optional 24/7 background tasks for the always-on Debian laptop server
   const timers = [];
   if (autoSyncHours > 0) {
     const ms = Math.max(autoSyncHours, 1) * 3600 * 1000;
     const t = setInterval(() => {
-      syncWindesheimTimetable(db, dataDir).catch(() => {});
+      syncWindesheimTimetable(db, dataDir)
+        .then((res) => {
+          if (res && !res.ok) {
+            console.error(`[polaris] Scheduled timetable sync failed: ${res.error || 'unknown error'}`);
+          }
+        })
+        .catch((err) => {
+          const safe = redactSecrets(err?.message || String(err), [...getKnownSecretValues(dataDir), expectedToken]);
+          console.error(`[polaris] Scheduled timetable sync threw: ${safe}`);
+        });
     }, ms);
     t.unref();
     timers.push(t);
   }
   if (dailyBackup) {
-    const t = setInterval(() => {
-      createBackup(db, dataDir, { label: 'daily' }).catch(() => {});
+    const t = setInterval(async () => {
+      try {
+        pruneAuditHistory(db, { maxSyncRuns: 500, maxActivityLogs: 1000 });
+        const result = await createBackup(db, dataDir, { label: 'daily' });
+        logActivity(db, {
+          category: 'system',
+          action: 'daily_backup',
+          summary: `Daily verified SQLite backup ${result.filename} (${result.sizeBytes} bytes).`,
+          entityType: 'backup',
+        });
+      } catch (err) {
+        const safe = redactSecrets(err?.message || String(err), [...getKnownSecretValues(dataDir), expectedToken]);
+        console.error(`[polaris] Scheduled daily backup failed: ${safe}`);
+        try {
+          logActivity(db, {
+            category: 'system',
+            action: 'daily_backup_error',
+            summary: `Daily backup failed: ${safe}`,
+            entityType: 'backup',
+          });
+        } catch {
+          // DB may be closing
+        }
+      }
     }, 24 * 3600 * 1000);
     t.unref();
     timers.push(t);

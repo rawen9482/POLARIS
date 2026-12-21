@@ -4,7 +4,18 @@ import { getDefaultWorkspaceRoot } from '../config.mjs';
 import { getSetting, setSetting } from '../db.mjs';
 import { logActivity } from '../sync-log.mjs';
 
-const EXCLUDED_WORKSPACE_DIRS = new Set(['Brightspace Mirror', 'Personal', 'Systemprompt', '.git', 'node_modules']);
+const EXCLUDED_WORKSPACE_DIRS = new Set([
+  'Brightspace Mirror',
+  'Personal',
+  'Systemprompt',
+  'School',
+  'POLARIS-Drop',
+  'Sync',
+  '.git',
+  'node_modules',
+]);
+const VALID_PROJECT_STATUSES = new Set(['active', 'paused', 'planned', 'completed', 'archived']);
+const VALID_PROJECT_PRIORITIES = new Set(['P1', 'P2', 'P3']);
 const IGNORED_PROJECTS_KEY = 'ignored_project_ids';
 
 export function getIgnoredProjectIds(db) {
@@ -137,7 +148,7 @@ export function discoverWorkspaceProjects(db, { workspaceRoot = getDefaultWorksp
   return { discovered, added, updatedDocs };
 }
 
-function hydrateProject(db, row) {
+function formatHydratedProject(row, taskCounts, decisions) {
   if (!row) return null;
   let docs = [];
   try {
@@ -145,6 +156,28 @@ function hydrateProject(db, row) {
   } catch {
     docs = [];
   }
+
+  return {
+    id: row.id,
+    name: row.name,
+    workspacePath: row.workspace_path,
+    status: row.status,
+    priority: row.priority,
+    currentPhase: row.current_phase,
+    nextStep: row.next_step,
+    blocker: row.blocker,
+    description: row.description,
+    docs,
+    openTasks: taskCounts?.open_count || 0,
+    doneTasks: taskCounts?.done_count || 0,
+    decisions,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function hydrateProject(db, row) {
+  if (!row) return null;
   const taskCounts = db
     .prepare(`
       SELECT
@@ -166,29 +199,16 @@ function hydrateProject(db, row) {
       decidedAt: d.decided_at,
     }));
 
-  return {
-    id: row.id,
-    name: row.name,
-    workspacePath: row.workspace_path,
-    status: row.status,
-    priority: row.priority,
-    currentPhase: row.current_phase,
-    nextStep: row.next_step,
-    blocker: row.blocker,
-    description: row.description,
-    docs,
-    openTasks: taskCounts?.open_count || 0,
-    doneTasks: taskCounts?.done_count || 0,
-    decisions,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  };
+  return formatHydratedProject(row, taskCounts, decisions);
 }
 
 export function listProjects(db, { status = '' } = {}) {
+  if (status && !VALID_PROJECT_STATUSES.has(status)) {
+    throw new Error(`Invalid project status: ${status}`);
+  }
   const rows = status
     ? db
-        .prepare("SELECT * FROM projects WHERE status = ? ORDER BY priority ASC, updated_at DESC")
+        .prepare('SELECT * FROM projects WHERE status = ? ORDER BY priority ASC, updated_at DESC')
         .all(status)
     : db
         .prepare(
@@ -196,7 +216,53 @@ export function listProjects(db, { status = '' } = {}) {
         )
         .all();
 
-  return rows.map((r) => hydrateProject(db, r));
+  if (rows.length === 0) return [];
+
+  const ids = rows.map((r) => r.id);
+  const placeholders = ids.map(() => '?').join(', ');
+
+  const taskCountRows = db
+    .prepare(`
+      SELECT
+        project_id,
+        SUM(CASE WHEN status != 'done' THEN 1 ELSE 0 END) as open_count,
+        SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) as done_count
+      FROM tasks
+      WHERE project_id IN (${placeholders})
+      GROUP BY project_id
+    `)
+    .all(...ids);
+  const taskCountMap = new Map(taskCountRows.map((r) => [r.project_id, r]));
+
+  const decisionRows = db
+    .prepare(`
+      SELECT * FROM project_decisions
+      WHERE project_id IN (${placeholders})
+      ORDER BY decided_at DESC, id DESC
+    `)
+    .all(...ids);
+  const decisionMap = new Map();
+  for (const d of decisionRows) {
+    let list = decisionMap.get(d.project_id);
+    if (!list) {
+      list = [];
+      decisionMap.set(d.project_id, list);
+    }
+    if (list.length < 10) {
+      list.push({
+        id: d.id,
+        projectId: d.project_id,
+        decision: d.decision,
+        rationale: d.rationale,
+        rejectedAlternatives: d.rejected_alternatives,
+        decidedAt: d.decided_at,
+      });
+    }
+  }
+
+  return rows.map((r) =>
+    formatHydratedProject(r, taskCountMap.get(r.id) || null, decisionMap.get(r.id) || []),
+  );
 }
 
 export function getProject(db, id) {
@@ -215,7 +281,13 @@ export function upsertProject(db, input) {
   const name = input.name?.trim() || prev.name;
   const workspacePath = input.workspacePath ?? prev?.workspace_path ?? '';
   const status = input.status || prev?.status || 'active';
+  if (!VALID_PROJECT_STATUSES.has(status)) {
+    throw new Error(`Invalid project status: ${status}`);
+  }
   const priority = input.priority || prev?.priority || 'P2';
+  if (!VALID_PROJECT_PRIORITIES.has(priority)) {
+    throw new Error(`Invalid project priority: ${priority}`);
+  }
   const currentPhase = input.currentPhase ?? prev?.current_phase ?? '';
   const nextStep = input.nextStep ?? prev?.next_step ?? '';
   const blocker = input.blocker ?? prev?.blocker ?? '';

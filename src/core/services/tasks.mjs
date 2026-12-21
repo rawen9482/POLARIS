@@ -26,28 +26,40 @@ function formatTask(row) {
   };
 }
 
-export function computeNextDueIso(currentDueIso, recurrenceRule, now = new Date()) {
-  if (!recurrenceRule) return null;
-
-  const baseDate = currentDueIso && /^\d{4}-\d{2}-\d{2}/.test(currentDueIso)
-    ? currentDueIso.slice(0, 10)
-    : getTodayDateInZone(now);
-  const timeSuffix = currentDueIso && currentDueIso.length > 10 ? currentDueIso.slice(10) : '';
-
-  let nextDate;
+function stepRecurrenceDate(baseDate, recurrenceRule) {
   if (recurrenceRule === 'daily') {
-    nextDate = addDaysToDateStr(baseDate, 1);
-  } else if (recurrenceRule === 'weekly') {
-    nextDate = addDaysToDateStr(baseDate, 7);
-  } else if (recurrenceRule === 'weekdays') {
+    return addDaysToDateStr(baseDate, 1);
+  }
+  if (recurrenceRule === 'weekly') {
+    return addDaysToDateStr(baseDate, 7);
+  }
+  if (recurrenceRule === 'weekdays') {
     let candidate = addDaysToDateStr(baseDate, 1);
     const [y, m, d] = candidate.split('-').map(Number);
     const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay(); // 0=Sun, 6=Sat
     if (dow === 6) candidate = addDaysToDateStr(candidate, 2);
     else if (dow === 0) candidate = addDaysToDateStr(candidate, 1);
-    nextDate = candidate;
-  } else {
-    return null;
+    return candidate;
+  }
+  return null;
+}
+
+export function computeNextDueIso(currentDueIso, recurrenceRule, now = new Date()) {
+  if (!recurrenceRule) return null;
+
+  const today = getTodayDateInZone(now);
+  const dueDate = currentDueIso && /^\d{4}-\d{2}-\d{2}/.test(currentDueIso)
+    ? currentDueIso.slice(0, 10)
+    : null;
+  const timeSuffix = currentDueIso && currentDueIso.length > 10 ? currentDueIso.slice(10) : '';
+
+  let nextDate = stepRecurrenceDate(dueDate || today, recurrenceRule);
+  if (!nextDate) return null;
+
+  // If advancing one interval still lands in the past (deeply overdue task),
+  // anchor the next occurrence from today so it never schedules retroactively.
+  if (nextDate < today) {
+    nextDate = stepRecurrenceDate(today, recurrenceRule);
   }
 
   return `${nextDate}${timeSuffix}`;

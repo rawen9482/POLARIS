@@ -24,7 +24,10 @@ export function getDefaultWorkspaceRoot(env = process.env) {
   if (env.POLARIS_WORKSPACE_ROOT) {
     return path.resolve(env.POLARIS_WORKSPACE_ROOT);
   }
-  return path.join(os.homedir(), 'Documents', 'Ai engineering');
+  return pickExistingPath([
+    path.join(os.homedir(), 'Documents', 'Ai engineering'),
+    path.join(os.homedir(), 'Ai engineering'),
+  ]);
 }
 
 function pickExistingPath(candidates) {

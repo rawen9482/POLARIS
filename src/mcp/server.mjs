@@ -20,13 +20,16 @@ import {
 } from '../core/ical-sync.mjs';
 import { PolarisRemoteClient } from '../core/remote-client.mjs';
 import { scanSchoolDocuments, searchSchoolDocuments } from '../core/school-indexer.mjs';
+import { getServerVitals } from '../core/server-vitals.mjs';
 import {
+  getSyncthingStatus,
   listDropFiles,
   resolveDropDir,
   transferFileToDrop,
 } from '../core/syncthing-drop.mjs';
 import {
   getRemoteServerConfigInternal,
+  getSecretsPath,
   getTimetableUrlStatus,
   setTimetableUrl,
 } from '../core/secrets.mjs';
@@ -99,9 +102,31 @@ export function createPolarisServer({
     version: '0.1.0',
   });
 
+  const fixedRemoteClient = remoteConfig ? new PolarisRemoteClient(remoteConfig) : null;
+  let cachedSecretsMtimeMs = -1;
+  let cachedRemoteClient = null;
+
   function getRemote() {
-    const cfg = remoteConfig || (memoryDb ? null : getRemoteServerConfigInternal(dataDir));
-    return cfg ? new PolarisRemoteClient(cfg) : null;
+    if (fixedRemoteClient) return fixedRemoteClient;
+    if (memoryDb) return null;
+
+    const secretsPath = getSecretsPath(dataDir);
+    let mtimeMs = 0;
+    try {
+      mtimeMs = fs.statSync(secretsPath).mtimeMs;
+    } catch {
+      cachedSecretsMtimeMs = 0;
+      cachedRemoteClient = null;
+      return null;
+    }
+
+    if (mtimeMs === cachedSecretsMtimeMs) {
+      return cachedRemoteClient;
+    }
+    cachedSecretsMtimeMs = mtimeMs;
+    const cfg = getRemoteServerConfigInternal(dataDir);
+    cachedRemoteClient = cfg ? new PolarisRemoteClient(cfg) : null;
+    return cachedRemoteClient;
   }
 
   // Register MCP App HTML resource (served fresh on each open)
@@ -193,8 +218,8 @@ export function createPolarisServer({
         if (remote) {
           const payload = await remote.request('GET', '/api/health');
           return okResult(
-            `POLARIS health [REMOTE ${new URL(remote.baseUrl).host}]: ${payload.ok ? 'OK' : 'ISSUE'} | Migrations: ${payload.migrations?.length ?? 0} | Timetable configured: ${payload.timetableSecret?.configured} | Events: ${payload.counts?.timetableEvents}, School docs: ${payload.counts?.schoolDocuments}, Open tasks: ${payload.counts?.openTasks}, Projects: ${payload.counts?.activeProjects}.`,
-            { ...payload, mode: 'remote', remoteHost: new URL(remote.baseUrl).host },
+            `POLARIS health [REMOTE ${remote.host}]: ${payload.ok ? 'OK' : 'ISSUE'} | Migrations: ${payload.migrations?.length ?? 0} | Timetable configured: ${payload.timetableSecret?.configured} | Events: ${payload.counts?.timetableEvents}, School docs: ${payload.counts?.schoolDocuments}, Open tasks: ${payload.counts?.openTasks}, Projects: ${payload.counts?.activeProjects}.`,
+            { ...payload, mode: 'remote', remoteHost: remote.host },
           );
         }
         const integrity = checkIntegrity(db);
@@ -393,6 +418,7 @@ export function createPolarisServer({
         rootName: z.string().optional().describe('Filter by root (Brightspace Mirror, Personal, School Datapunten).'),
         ext: z.string().optional().describe('Filter by file extension (e.g., .pdf, .docx, .pptx, .py).'),
         limit: z.number().int().min(1).max(200).optional(),
+        includeBlocks: z.boolean().optional(),
       }),
     },
     async (args = {}) => {
@@ -1007,6 +1033,55 @@ export function createPolarisServer({
           ? (await remote.request('GET', `/api/projects/${encodeURIComponent(args.id)}`)).project
           : getProject(db, args.id);
         return okResult(project ? `Loaded ${project.name}` : 'Project not found', { project });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_app_get_vitals',
+    {
+      title: 'Get Server Vitals (App Only)',
+      description: 'Read live fleet host vitals (RAM, disk, uptime, services) for the Telemetry dashboard.',
+      inputSchema: z.object({}),
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async () => {
+      try {
+        const remote = getRemote();
+        if (remote) {
+          const data = await remote.request('GET', '/api/system/vitals');
+          return okResult(`Vitals loaded from ${remote.host}.`, data);
+        }
+        const vitals = getServerVitals({ dataDir });
+        return okResult(`Vitals loaded from ${vitals.hostname}.`, { ok: true, vitals });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_app_get_syncthing',
+    {
+      title: 'Get Syncthing & Drop Status (App Only)',
+      description: 'Read Syncthing status and POLARIS-Drop file list for the Telemetry dashboard.',
+      inputSchema: z.object({}),
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async () => {
+      try {
+        const remote = getRemote();
+        if (remote) {
+          const data = await remote.request('GET', '/api/system/syncthing');
+          return okResult('Loaded remote Syncthing status.', data);
+        }
+        const [syncthing, drop] = await Promise.all([
+          getSyncthingStatus(),
+          Promise.resolve(listDropFiles({ dropDir: resolveDropDir(), limit: 20 })),
+        ]);
+        return okResult('Loaded local Syncthing status.', { ok: true, syncthing, drop });
       } catch (err) {
         return errResult(err);
       }

@@ -48,6 +48,9 @@ export function upsertSchoolResult(
   if (!['kennismeting', 'datapunt'].includes(category)) {
     throw new Error('Category must be "kennismeting" or "datapunt".');
   }
+  if (scores === null || typeof scores !== 'object' || Array.isArray(scores)) {
+    throw new Error('Scores must be a JSON object.');
+  }
   const cleanTitle = String(title || cleanCode).trim();
   const now = new Date().toISOString();
 

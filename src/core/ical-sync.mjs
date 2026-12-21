@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import dns from 'node:dns';
+import path from 'node:path';
 
 try {
   dns.setDefaultResultOrder('ipv4first');
@@ -9,6 +10,8 @@ try {
 import { DEFAULT_TIMEZONE } from './config.mjs';
 import { getKnownSecretValues, getTimetableUrlInternal, redactSecrets } from './secrets.mjs';
 import { logActivity, recordSyncRun } from './sync-log.mjs';
+
+const inFlightTimetableSyncs = new Map();
 
 /**
  * Computes the UTC offset string (e.g., "+01:00" or "+02:00") for an instant in a given IANA zone.
@@ -379,9 +382,28 @@ export function applyTimetableSync(db, events, { now = new Date() } = {}) {
 }
 
 /**
- * Fetches live Windesheim iCal feed from secret store and updates SQLite with stale-while-error protection.
+ * Fetches live Windesheim iCal feed from secret store and updates SQLite with stale-while-error
+ * protection and single-flight concurrency deduplication per dataDir.
  */
 export async function syncWindesheimTimetable(db, dataDir, { fetchImpl = globalThis.fetch, timeoutMs = 15000 } = {}) {
+  const lockKey = path.resolve(dataDir || '.');
+  const existingPromise = inFlightTimetableSyncs.get(lockKey);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const runPromise = runTimetableSyncInternal(db, dataDir, { fetchImpl, timeoutMs });
+  inFlightTimetableSyncs.set(lockKey, runPromise);
+  try {
+    return await runPromise;
+  } finally {
+    if (inFlightTimetableSyncs.get(lockKey) === runPromise) {
+      inFlightTimetableSyncs.delete(lockKey);
+    }
+  }
+}
+
+async function runTimetableSyncInternal(db, dataDir, { fetchImpl = globalThis.fetch, timeoutMs = 15000 } = {}) {
   const startedAt = new Date().toISOString();
   const knownSecrets = getKnownSecretValues(dataDir);
   const url = getTimetableUrlInternal(dataDir);
@@ -494,9 +516,15 @@ export function getSchedule(
     includeHolidays = false,
   } = {},
 ) {
-  const endBound = toDate || addDaysToDateStr(fromDate, days);
+  const validDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+  const safeFromDate = validDate(fromDate) ? fromDate : getTodayDateInZone();
+  const parsedDays = Number(days);
+  const safeDays = Number.isFinite(parsedDays) ? Math.min(Math.max(Math.trunc(parsedDays), 1), 365) : 60;
+  const endBound = validDate(toDate) ? toDate : addDaysToDateStr(safeFromDate, safeDays);
+  const exclusiveNextDay = addDaysToDateStr(endBound, 1);
+
   const clauses = ['start_iso >= ?', 'start_iso < ?'];
-  const params = [fromDate, `${endBound}T23:59:59+99:99`];
+  const params = [safeFromDate, exclusiveNextDay];
 
   if (!includeRemoved) {
     clauses.push('is_removed = 0');

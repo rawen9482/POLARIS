@@ -394,7 +394,10 @@ export function createAlieRunner({
         if (stderrBuf.length > 16000) stderrBuf = stderrBuf.slice(-16000);
       });
 
+      let finished = false;
       const finish = (exitCode, spawnErr = null) => {
+        if (finished) return;
+        finished = true;
         if (stdoutBuf.trim()) processLine(stdoutBuf);
         const wasCanceled = Boolean(activeRun?.canceled);
         activeRun = null;

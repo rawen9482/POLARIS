@@ -3,6 +3,7 @@ import { addDaysToDateStr, getSchedule, getTodayDateInZone } from '../ical-sync.
 import { getTimetableUrlStatus } from '../secrets.mjs';
 import { getSyncStatus } from '../sync-log.mjs';
 import { listProjects } from './projects.mjs';
+import { listSchoolResults } from './results.mjs';
 import { listTasks } from './tasks.mjs';
 import { listMastery } from './vault.mjs';
 
@@ -25,12 +26,12 @@ export function getHomeDashboard(db, dataDir, { now = new Date() } = {}) {
   const upcomingClasses = upcomingAll.filter((ev) => ev.startIso.slice(0, 10) > todayDate).slice(0, 10);
 
   const openTasks = listTasks(db, { includeDone: false, limit: 100 });
-  const threeWeeksAhead = `${addDaysToDateStr(todayDate, 30)}T23:59:59+99:99`;
+  const threeWeeksExclusive = addDaysToDateStr(todayDate, 31);
   const urgentTasks = openTasks
     .filter((t) => {
       if (t.status === 'in_progress') return true;
       if (t.priority === 'P1') return true;
-      if (t.dueIso && t.dueIso <= threeWeeksAhead) return true;
+      if (t.dueIso && t.dueIso < threeWeeksExclusive) return true;
       if (t.deadlineLabel) return true;
       return false;
     })
@@ -45,12 +46,16 @@ export function getHomeDashboard(db, dataDir, { now = new Date() } = {}) {
   const activeProjects = allProjects.filter((p) => p.status === 'active' || p.status === 'planned');
 
   const mastery = listMastery(db);
+  const inRepairMastery = mastery.filter((m) => m.state === 'In Repair').slice(0, 3);
   const studySnapshot = {
     blindSpots: mastery.filter((m) => m.state === 'Blind Spots').length,
     inRepair: mastery.filter((m) => m.state === 'In Repair').length,
     verified: mastery.filter((m) => m.state === 'Verified').length,
     total: mastery.length,
   };
+
+  const kmResults = listSchoolResults(db, { category: 'kennismeting' });
+  const latestKennismeting = kmResults.length > 0 ? kmResults[kmResults.length - 1] : null;
 
   const syncStatus = getSyncStatus(db, { historyLimit: 10 });
   const timetableSync = syncStatus.bySource.windesheim_ical || { latest: null, lastSuccess: null };
@@ -80,6 +85,8 @@ export function getHomeDashboard(db, dataDir, { now = new Date() } = {}) {
     urgentTasks,
     activeProjects,
     studySnapshot,
+    inRepairMastery,
+    latestKennismeting,
     syncHealth: {
       timetableConfigured: secretStatus.configured,
       timetableHost: secretStatus.host,

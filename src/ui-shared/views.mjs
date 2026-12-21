@@ -286,12 +286,17 @@ export function createPolarisApp({ root, bridge }) {
   }
 
   async function hydrateHomeContext() {
-    const [notesRes, masteryRes, resList] = await Promise.all([
-      bridge.searchNotes({ limit: 4 }).catch(() => ({ notes: [] })),
+    // Only needed if an older server payload omitted embedded KM/mastery summaries
+    if (state.dashboard && 'latestKennismeting' in state.dashboard && 'inRepairMastery' in state.dashboard) {
+      if (state.dashboard.latestKennismeting?.code) {
+        state.selectedKmCode = state.dashboard.latestKennismeting.code;
+      }
+      return;
+    }
+    const [masteryRes, resList] = await Promise.all([
       bridge.listMastery({}).catch(() => ({ items: [] })),
       bridge.listResults({ category: 'kennismeting' }).catch(() => ({ results: [] })),
     ]);
-    state.notes = notesRes.notes || [];
     state.mastery = masteryRes.items || [];
     if (resList.results?.length) {
       state.schoolResults = resList.results;
@@ -307,18 +312,12 @@ export function createPolarisApp({ root, bridge }) {
     render();
     try {
       if (tab === 'home') {
-        const [dashRes, notesRes, masteryRes, kmRes] = await Promise.all([
-          bridge.getDashboard('home'),
-          bridge.searchNotes({ limit: 4 }).catch(() => ({ notes: [] })),
-          bridge.listMastery({}).catch(() => ({ items: [] })),
-          bridge.listResults({ category: 'kennismeting' }).catch(() => ({ results: [] })),
-        ]);
+        const dashRes = await bridge.getDashboard('home');
         state.dashboard = dashRes.dashboard;
-        state.notes = notesRes.notes || [];
-        state.mastery = masteryRes.items || [];
-        if (kmRes.results?.length) {
-          state.schoolResults = kmRes.results;
-          state.selectedKmCode = kmRes.results[kmRes.results.length - 1].code;
+        if (state.dashboard?.latestKennismeting?.code) {
+          state.selectedKmCode = state.dashboard.latestKennismeting.code;
+        } else if (state.dashboard && !('latestKennismeting' in state.dashboard)) {
+          await hydrateHomeContext();
         }
       } else if (tab === 'school') {
         const [sched, docs, dlTasks, resList] = await Promise.all([
@@ -596,7 +595,7 @@ export function createPolarisApp({ root, bridge }) {
       const q = lower.startsWith('/search ') ? cmd.slice(8).trim() : cmd;
       if (!q) return;
       const [docsRes, notesRes] = await Promise.all([
-        bridge.searchSchoolDocs({ query: q, limit: 6 }).catch(() => ({ documents: [] })),
+        bridge.searchSchoolDocs({ query: q, limit: 6, includeBlocks: false }).catch(() => ({ documents: [] })),
         bridge.searchNotes({ query: q, limit: 4 }).catch(() => ({ notes: [] })),
       ]);
       state.cmdResults = {
@@ -625,7 +624,10 @@ export function createPolarisApp({ root, bridge }) {
 
     const pythonProj = d.activeProjects.find((p) => p.id === 'python') || d.activeProjects[0] || null;
     const polarisProj = d.activeProjects.find((p) => p.id === 'polaris') || null;
-    const latestKm = state.schoolResults.filter((r) => r.category === 'kennismeting').slice(-1)[0] || null;
+    const latestKm =
+      d.latestKennismeting ||
+      state.schoolResults.filter((r) => r.category === 'kennismeting').slice(-1)[0] ||
+      null;
     const kmEntries = latestKm?.scores
       ? Object.entries(latestKm.scores)
           .map(([comp, cell]) => ({ comp, ...cell, ratio: parseScoreRatio(cell.score).ratio }))
@@ -633,7 +635,10 @@ export function createPolarisApp({ root, bridge }) {
       : [];
     const topComp = kmEntries[0] || null;
     const focusComp = kmEntries.length > 1 ? kmEntries[kmEntries.length - 1] : null;
-    const inRepair = state.mastery.filter((m) => m.state === 'In Repair').slice(0, 2);
+    const inRepair = Array.isArray(d.inRepairMastery)
+      ? d.inRepairMastery.slice(0, 2)
+      : state.mastery.filter((m) => m.state === 'In Repair').slice(0, 2);
+    const inRepairCount = d.studySnapshot?.inRepair ?? inRepair.length;
 
     const activeCd = activeTask ? countdownLabel(activeTask.dueIso, d.todayDate) : '';
     const nextClass = allUpcoming[0] || null;
@@ -766,7 +771,7 @@ export function createPolarisApp({ root, bridge }) {
             }
             ${
               inRepair.length > 0
-                ? `<div class="hud-line"><strong style="color:var(--warn);">In Repair (${state.mastery.filter((m) => m.state === 'In Repair').length})</strong><span>${esc(inRepair[0].topic.slice(0, 34))}${inRepair[0].topic.length > 34 ? '…' : ''}</span></div>`
+                ? `<div class="hud-line"><strong style="color:var(--warn);">In Repair (${inRepairCount})</strong><span>${esc(inRepair[0].topic.slice(0, 34))}${inRepair[0].topic.length > 34 ? '…' : ''}</span></div>`
                 : `<div class="hud-line"><strong class="mono">${d.studySnapshot.verified}/${d.studySnapshot.total}</strong><span>Study Dojo Verified</span></div>`
             }
             <div class="hud-line">
@@ -798,7 +803,7 @@ export function createPolarisApp({ root, bridge }) {
                       .map(
                         (doc) => `<div class="hud-line">
                           <span><strong>[${esc(doc.courseBlock)}]</strong> ${esc(doc.tocTitle || doc.filename)}</span>
-                          ${bridge.canOpenFile ? `<button class="hud-link" data-action="open-file" data-path="${esc(doc.absPath)}">OPEN</button>` : `<span class="mono">${esc(doc.rootName)}</span>`}
+                          ${bridge.canOpenFile ? `<button class="hud-link" data-action="open-file" data-doc-id="${esc(doc.id)}" data-path="${esc(doc.absPath)}">OPEN</button>` : `<span class="mono">${esc(doc.rootName)}</span>`}
                         </div>`,
                       )
                       .join('')}`
@@ -1059,7 +1064,7 @@ export function createPolarisApp({ root, bridge }) {
                       ${
                         bridge.canOpenFile || bridge.canMessageAlie
                           ? `<td><div class="stream-actions">
-                              ${bridge.canOpenFile ? `<button class="btn btn-sm" data-action="open-file" data-path="${esc(doc.absPath)}">Open</button>` : ''}
+                              ${bridge.canOpenFile ? `<button class="btn btn-sm" data-action="open-file" data-doc-id="${esc(doc.id)}" data-path="${esc(doc.absPath)}">Open</button>` : ''}
                               ${bridge.canMessageAlie ? `<button class="btn btn-sm btn-crimson" data-action="ask-dojo" data-topic="${esc(doc.tocTitle || doc.filename)}">Dojo</button>` : ''}
                             </div></td>`
                           : ''
@@ -1135,7 +1140,7 @@ export function createPolarisApp({ root, bridge }) {
                   ${p.nextStep ? `<div class="next-callout"><strong>Next:</strong> ${esc(p.nextStep)}</div>` : ''}
                   ${p.blocker ? `<div class="alert-strip danger" style="padding:7px 10px;"><span><strong>Blocker:</strong> ${esc(p.blocker)}</span></div>` : ''}
                   ${
-                    p.docs.length > 0 && bridge.canOpenFile
+                    p.docs.length > 0 && (bridge.canOpenLocalPath ?? bridge.canOpenFile)
                       ? `<div class="form-row">
                           <span class="band-meta">DOCS:</span>
                           ${p.docs
@@ -1868,7 +1873,7 @@ export function createPolarisApp({ root, bridge }) {
   }
 
   // Keep Amsterdam clock live without re-rendering canvases
-  setInterval(() => {
+  const clockTimer = setInterval(() => {
     const el = document.getElementById('liveAmsterdamClock');
     if (el) el.textContent = getAmsterdamClock();
   }, 30000);
@@ -1971,7 +1976,7 @@ export function createPolarisApp({ root, bridge }) {
         state.schoolFilter.courseBlock = document.getElementById('school-block-select')?.value || '';
         await loadTabData('school');
       } else if (action === 'open-file') {
-        if (bridge.openFile) await bridge.openFile(btn.dataset.path, showToast);
+        if (bridge.openFile) await bridge.openFile(btn.dataset.path, showToast, btn.dataset.docId);
       } else if (action === 'edit-prep') {
         state.editingEventUid = state.editingEventUid === btn.dataset.uid ? null : btn.dataset.uid;
         render();
@@ -2298,6 +2303,12 @@ export function createPolarisApp({ root, bridge }) {
       } else {
         loadTabData(state.tab);
       }
+    },
+    destroy() {
+      clearInterval(clockTimer);
+      clearTimeout(showToast._t);
+      cleanupCanvas();
+      cleanupCanvas = () => {};
     },
   };
 }

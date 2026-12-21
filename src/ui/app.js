@@ -24,6 +24,7 @@ const bridge = {
   canMessageAlie: false,
   canAttachContext: false,
   canOpenFile: true,
+  canOpenLocalPath: true,
   canLogout: false,
   modeLabel: 'ANTIGRAVITY',
 
@@ -50,6 +51,8 @@ const bridge = {
   listMastery: (args) => callTool('polaris_list_mastery', args),
   upsertMastery: (args) => callTool('polaris_upsert_mastery', args),
   getSyncStatus: (args) => callTool('polaris_sync_status', args),
+  getServerVitals: () => callTool('polaris_app_get_vitals', {}),
+  getSyncthingInfo: () => callTool('polaris_app_get_syncthing', {}),
   setTimetableUrl: (url) => callTool('polaris_app_set_timetable_url', { url }),
   createBackup: () => callTool('polaris_backup', {}),
   exportSnapshot: () => callTool('polaris_export_snapshot', {}),

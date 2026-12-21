@@ -37,9 +37,22 @@ const bridge = {
   canMessageAlie: false,
   hasEmbeddedAlie: false,
   canAttachContext: false,
-  canOpenFile: false,
+  canOpenFile: true,
+  canOpenLocalPath: false,
   canLogout: true,
   modeLabel: 'WEB // PWA',
+
+  openFile(_absPath, toast, docId) {
+    if (!docId) {
+      toast('Only indexed school documents can be opened on mobile.', 'info');
+      return;
+    }
+    const url = `/api/school/docs/${encodeURIComponent(docId)}/file`;
+    const win = window.open(url, '_blank', 'noopener');
+    if (!win) {
+      window.location.href = url;
+    }
+  },
 
   async login(token) {
     const res = await api('/api/auth/login', { method: 'POST', body: { token } });

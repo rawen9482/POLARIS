@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getDefaultSchoolRoots } from './config.mjs';
+import { buildFtsQuery } from './fts.mjs';
 import { formatLocalWallClockIso } from './ical-sync.mjs';
 import { logActivity, recordSyncRun } from './sync-log.mjs';
 
@@ -555,34 +556,13 @@ export function scanSchoolDocuments(db, { roots = getDefaultSchoolRoots() } = {}
   };
 }
 
-function buildFtsQuery(raw) {
-  const tokens = String(raw || '')
-    .trim()
-    .split(/\s+/)
-    .map((t) => t.replace(/["'*():^]/g, ''))
-    .filter(Boolean);
-  if (tokens.length === 0) return '';
-  return tokens.map((t) => `"${t}"*`).join(' AND ');
-}
-
 export function searchSchoolDocuments(
   db,
-  { query = '', courseBlock = '', rootName = '', ext = '', limit = 60, offset = 0 } = {},
+  { query = '', courseBlock = '', rootName = '', ext = '', limit = 60, offset = 0, includeBlocks = true } = {},
 ) {
   const safeLimit = Math.min(Math.max(Number(limit) || 60, 1), 200);
   const safeOffset = Math.max(Number(offset) || 0, 0);
   const fts = buildFtsQuery(query);
-
-  const dupHashes = new Set(
-    db
-      .prepare(`
-        SELECT file_hash FROM school_documents
-        WHERE is_missing = 0 AND file_hash != ''
-        GROUP BY file_hash HAVING COUNT(*) > 1
-      `)
-      .all()
-      .map((r) => r.file_hash),
-  );
 
   let rows;
   if (fts) {
@@ -636,14 +616,31 @@ export function searchSchoolDocuments(
       .all(...params);
   }
 
-  const blocks = db
-    .prepare(`
-      SELECT course_block, COUNT(*) as count
-      FROM school_documents WHERE is_missing = 0
-      GROUP BY course_block ORDER BY count DESC
-    `)
-    .all()
-    .map((r) => ({ courseBlock: r.course_block, count: r.count }));
+  // Only check duplicate content hashes for the distinct hashes returned in this page
+  const pageHashes = [...new Set(rows.map((r) => r.file_hash).filter(Boolean))];
+  const dupHashes = new Set();
+  if (pageHashes.length > 0) {
+    const placeholders = pageHashes.map(() => '?').join(', ');
+    const dupRows = db
+      .prepare(`
+        SELECT file_hash FROM school_documents
+        WHERE is_missing = 0 AND file_hash IN (${placeholders})
+        GROUP BY file_hash HAVING COUNT(*) > 1
+      `)
+      .all(...pageHashes);
+    for (const d of dupRows) dupHashes.add(d.file_hash);
+  }
+
+  const blocks = includeBlocks
+    ? db
+        .prepare(`
+          SELECT course_block, COUNT(*) as count
+          FROM school_documents WHERE is_missing = 0
+          GROUP BY course_block ORDER BY count DESC
+        `)
+        .all()
+        .map((r) => ({ courseBlock: r.course_block, count: r.count }))
+    : [];
 
   const totalCount = db
     .prepare('SELECT COUNT(*) as count FROM school_documents WHERE is_missing = 0')

@@ -1,18 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { buildFtsQuery } from '../fts.mjs';
 import { logActivity } from '../sync-log.mjs';
 
 const VALID_MASTERY_STATES = new Set(['Blind Spots', 'In Repair', 'Verified']);
-
-function buildFtsQuery(raw) {
-  const tokens = String(raw || '')
-    .trim()
-    .split(/\s+/)
-    .map((t) => t.replace(/["'*():^]/g, ''))
-    .filter(Boolean);
-  if (tokens.length === 0) return '';
-  return tokens.map((t) => `"${t}"*`).join(' AND ');
-}
 
 function formatNote(row) {
   if (!row) return null;
