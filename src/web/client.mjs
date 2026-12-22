@@ -153,6 +153,7 @@ const bridge = {
   deleteNote: (id) => api(`/api/vault/notes/${id}`, { method: 'DELETE' }),
   listMastery: (query) => api('/api/vault/mastery', { query }),
   upsertMastery: (body) => api('/api/vault/mastery', { method: 'POST', body }),
+  syncTineNotes: (body = {}) => api('/api/vault/sync-tine', { method: 'POST', body }),
   getSyncStatus: (query) => api('/api/sync/status', { query }),
   getServerVitals: () => api('/api/system/vitals'),
   getSyncthingInfo: () => api('/api/system/syncthing'),

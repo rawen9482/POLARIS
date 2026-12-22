@@ -28,7 +28,10 @@ export function renderVaultWorkspace({ state, bridge }) {
         <section class="mono-col">
           <div class="band-header">
             <span class="band-kicker">${icon('vault', { size: 14 })} 03.A // KNOWLEDGE VAULT (${state.notes.length})</span>
-            <button class="btn btn-sm btn-primary" data-action="toggle-note-composer">${state.showNoteComposer ? 'Close' : '+ New Entry'}</button>
+            <div class="stream-actions">
+              <button class="btn btn-sm btn-blue" data-action="sync-tine" title="Index local Tine POLARIS-Notes (.md)">${icon('sync', { size: 12 })} Sync Tine</button>
+              <button class="btn btn-sm btn-primary" data-action="toggle-note-composer">${state.showNoteComposer ? 'Close' : '+ New Entry'}</button>
+            </div>
           </div>
           <div class="form-row">
             <input id="vault-search" class="grow" type="text" placeholder="FTS5 full-text search across notes..." value="${esc(state.noteQuery)}" />
@@ -71,6 +74,7 @@ export function renderVaultWorkspace({ state, bridge }) {
                     </div>
                   </div>
                   <div class="stream-sub">
+                    ${String(n.sourceRef || '').startsWith('tine:') ? `<span class="tag tag-info">TINE</span>` : ''}
                     ${(n.tags || []).map((tg) => `<button class="tag tag-btn" data-action="filter-note-tag" data-tag="${esc(tg)}">#${esc(tg)}</button>`).join('')}
                     <span class="mono">${esc(formatDateTime(n.updatedAt))}</span>
                   </div>

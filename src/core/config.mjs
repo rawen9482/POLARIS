@@ -70,3 +70,15 @@ export function getDefaultSchoolRoots(workspaceRoot = getDefaultWorkspaceRoot())
   }
   return roots;
 }
+
+export function getDefaultTineNotesRoot(workspaceRoot = getDefaultWorkspaceRoot()) {
+  const candidates = [
+    path.join(workspaceRoot, 'POLARIS-Notes'),
+    path.join(os.homedir(), 'Documents', 'Ai engineering', 'POLARIS-Notes'),
+    path.join(os.homedir(), 'POLARIS-Notes'),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return candidates[0];
+}

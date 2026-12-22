@@ -1050,6 +1050,14 @@ export function createPolarisApp({ root, bridge }) {
       } else if (action === 'search-notes') {
         state.noteQuery = document.getElementById('vault-search')?.value || '';
         await reloadNotesOnly();
+      } else if (action === 'sync-tine') {
+        const res = await bridge.syncTineNotes({});
+        if (!res.available) {
+          showToast('Tine folder not found on this host (cached notes preserved).', 'info');
+        } else {
+          showToast(`Synced Tine: ${res.scannedCount} notes (+${res.addedCount} new, ${res.updatedCount} updated).`, 'ok');
+        }
+        await reloadNotesOnly();
       } else if (action === 'add-note') {
         const title = document.getElementById('note-title')?.value?.trim();
         const bodyMd = document.getElementById('note-body')?.value || '';

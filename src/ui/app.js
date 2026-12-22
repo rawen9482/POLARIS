@@ -50,6 +50,7 @@ const bridge = {
   deleteNote: (id) => callTool('polaris_delete_note', { id }),
   listMastery: (args) => callTool('polaris_list_mastery', args),
   upsertMastery: (args) => callTool('polaris_upsert_mastery', args),
+  syncTineNotes: (args = {}) => callTool('polaris_sync_tine_notes', args),
   getSyncStatus: (args) => callTool('polaris_sync_status', args),
   getServerVitals: () => callTool('polaris_app_get_vitals', {}),
   getSyncthingInfo: () => callTool('polaris_app_get_syncthing', {}),

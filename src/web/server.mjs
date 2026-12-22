@@ -20,7 +20,8 @@ import {
   listAlieSessions,
   updateAlieSessionConversationId,
 } from '../core/alie-bridge.mjs';
-import { getDefaultSchoolRoots, getDefaultWorkspaceRoot, resolveDataDir } from '../core/config.mjs';
+import { getDefaultSchoolRoots, getDefaultTineNotesRoot, getDefaultWorkspaceRoot, resolveDataDir } from '../core/config.mjs';
+import { scanTineNotes } from '../core/tine-indexer.mjs';
 import { checkIntegrity, createBackup, listBackups, openDatabase } from '../core/db.mjs';
 import {
   getSchedule,
@@ -625,6 +626,18 @@ export function createPolarisWebServer({
         if (method === 'POST' && pathname === '/api/vault/mastery') {
           const body = await readJsonBody(req);
           return sendJson(res, 200, { item: upsertMastery(db, body) });
+        }
+
+        if (method === 'POST' && pathname === '/api/vault/sync-tine') {
+          const body = await readJsonBody(req).catch(() => ({}));
+          return sendJson(
+            res,
+            200,
+            scanTineNotes(db, {
+              notesRoot: getDefaultTineNotesRoot(workspaceRoot),
+              includeGuideDocs: Boolean(body?.includeGuideDocs),
+            }),
+          );
         }
 
         // POLARIS // RIJBEWIJSACADEMIE (Dutch CBR Category B Theory)

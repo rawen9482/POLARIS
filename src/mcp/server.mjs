@@ -10,7 +10,8 @@ import {
 } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
 
-import { getDefaultSchoolRoots, getDefaultWorkspaceRoot, resolveDataDir } from '../core/config.mjs';
+import { getDefaultSchoolRoots, getDefaultTineNotesRoot, getDefaultWorkspaceRoot, resolveDataDir } from '../core/config.mjs';
+import { scanTineNotes } from '../core/tine-indexer.mjs';
 import { checkIntegrity, createBackup, listBackups, openDatabase } from '../core/db.mjs';
 import {
   getSchedule,
@@ -412,6 +413,38 @@ export function createPolarisServer({
           : scanSchoolDocuments(db, { roots: schoolRoots });
         return okResult(
           `Indexed ${res.totalIndexed} school files (+${res.addedCount} new, ${res.updatedCount} updated, ${res.removedCount} missing) and synced ${res.deadlinesImported} Datapunt deadlines.`,
+          res,
+        );
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_sync_tine_notes',
+    {
+      title: 'Sync Tine Markdown Notes',
+      description:
+        'Read-only index local Tine/Logseq Markdown notes from POLARIS-Notes into 03 Knowledge Vault (FTS5 searchable, never modifies Tine files or manual Vault notes).',
+      inputSchema: z.object({
+        includeGuideDocs: z.boolean().optional(),
+      }),
+    },
+    async (args = {}) => {
+      try {
+        const remote = getRemote();
+        const res = remote
+          ? await remote.request('POST', '/api/vault/sync-tine', { body: args })
+          : scanTineNotes(db, {
+              notesRoot: getDefaultTineNotesRoot(workspaceRoot),
+              includeGuideDocs: Boolean(args.includeGuideDocs),
+            });
+        if (!res.available) {
+          return okResult(`Tine folder not found on host (${res.rootPath}); cached Vault notes preserved.`, res);
+        }
+        return okResult(
+          `Synced Tine notes (${res.scannedCount} scanned, +${res.addedCount} new, ${res.updatedCount} updated, ${res.unchangedCount} unchanged).`,
           res,
         );
       } catch (err) {
