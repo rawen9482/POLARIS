@@ -65,22 +65,24 @@ test('projects discovery seeds folders without clobbering user updates and logs 
 });
 
 test('tasks recurrence computes weekdays skipping weekend and creates next task on complete', () => {
-  // 2026-12-18 is Friday -> next weekday is Monday 2026-12-21
-  assert.equal(computeNextDueIso('2026-12-18T09:00:00+01:00', 'weekdays'), '2026-12-21T09:00:00+01:00');
-  assert.equal(computeNextDueIso('2026-12-18T09:00:00+01:00', 'weekly'), '2026-12-25T09:00:00+01:00');
+  // 2026-12-18 is Friday -> next weekday is Monday 2026-12-21 (pinned reference clock avoids date rot)
+  const refFri = new Date('2026-12-18T12:00:00+01:00');
+  assert.equal(computeNextDueIso('2026-12-18T09:00:00+01:00', 'weekdays', refFri), '2026-12-21T09:00:00+01:00');
+  assert.equal(computeNextDueIso('2026-12-18T09:00:00+01:00', 'weekly', refFri), '2026-12-25T09:00:00+01:00');
 
   const db = openDatabase('', { memory: true });
   try {
+    // 2030-01-04 is Friday -> next weekday is Monday 2030-01-07
     const t = upsertTask(db, {
       title: 'Review flashcards',
       priority: 'P2',
-      dueIso: '2026-12-18T18:00:00+01:00',
+      dueIso: '2030-01-04T18:00:00+01:00',
       recurrenceRule: 'weekdays',
     });
     const res = completeTask(db, t.id);
     assert.equal(res.completed.status, 'done');
     assert.ok(res.nextRecurringTask);
-    assert.equal(res.nextRecurringTask.dueIso, '2026-12-21T18:00:00+01:00');
+    assert.equal(res.nextRecurringTask.dueIso, '2030-01-07T18:00:00+01:00');
     assert.equal(listTasks(db, { includeDone: false }).length, 1);
   } finally {
     db.close();

@@ -9,6 +9,7 @@ import {
 import { icon } from './icons.mjs';
 import { renderAlieConsole } from './workspaces/alie.mjs';
 import { renderCoreWorkspace } from './workspaces/core.mjs';
+import { renderDrivingWorkspace } from './workspaces/driving.mjs';
 import { renderExecutionWorkspace } from './workspaces/execution.mjs';
 import { renderSchoolWorkspace } from './workspaces/school.mjs';
 import { renderTelemetryWorkspace } from './workspaces/telemetry.mjs';
@@ -19,6 +20,7 @@ export { esc, renderSafeMarkdown };
 export function createPolarisApp({ root, bridge }) {
   let cleanupCanvas = () => {};
   let loadSeq = 0;
+  let examTimer = null;
 
   const state = {
     requiresAuth: Boolean(bridge.requiresAuth),
@@ -27,7 +29,7 @@ export function createPolarisApp({ root, bridge }) {
     loginError: '',
     showToken: false,
 
-    tab: 'home', // 'home' | 'school' | 'projects' | 'vault' | 'sync' | 'alie'
+    tab: 'home', // 'home' | 'school' | 'projects' | 'vault' | 'sync' | 'driving' | 'alie'
     schoolSubTab: 'schedule', // 'schedule' | 'results' | 'docs'
     selectedKmCode: 'KM5',
     loading: false,
@@ -73,7 +75,115 @@ export function createPolarisApp({ root, bridge }) {
     alieStreamText: '',
     alieStreamTools: [],
     alieDraft: '',
+
+    drivingSubTab: 'overzicht',
+    drivingDashboard: null,
+    drivingLesson: null,
+    drivingSearchQuery: '',
+    drivingSearchResults: null,
+    drivingPracticeTopic: '',
+    drivingPracticeDiff: '',
+    drivingPracticeMode: 'practice',
+    drivingPracticeQuestions: [],
+    drivingPracticeIndex: 0,
+    drivingLastFeedback: null,
+    drivingMistakes: [],
+    drivingMistakeTopic: '',
+    drivingMistakeOpenOnly: false,
+    drivingActiveExam: null,
+    drivingExamIndex: 0,
+    drivingExamAnswers: {},
+    drivingExamElapsedSec: 0,
+    drivingExamReview: null,
   };
+
+  function stopExamTimer() {
+    if (examTimer) {
+      clearInterval(examTimer);
+      examTimer = null;
+    }
+  }
+
+  function formatExamCountdown(sec) {
+    const s = Math.max(0, Math.floor(sec || 0));
+    return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  }
+
+  async function submitActiveDrivingExam() {
+    if (!state.drivingActiveExam) return;
+    stopExamTimer();
+    const examId = state.drivingActiveExam.id;
+    const answers = { ...state.drivingExamAnswers };
+    const elapsedSeconds = state.drivingExamElapsedSec || 0;
+    try {
+      const res = await bridge.submitDrivingExam(examId, { answers, elapsedSeconds });
+      state.drivingActiveExam = null;
+      state.drivingExamAnswers = {};
+      state.drivingExamIndex = 0;
+      state.drivingExamElapsedSec = 0;
+      state.drivingExamReview = res.exam;
+      showToast(
+        res.exam.passedStrict
+          ? `Foutloos! ${res.exam.score}/${res.exam.questionCount} (Strenge norm)`
+          : res.exam.passedCbr
+            ? `CBR-norm gehaald: ${res.exam.score}/${res.exam.questionCount}`
+            : `Uitslag: ${res.exam.score}/${res.exam.questionCount} — extra training nodig`,
+        res.exam.passedStrict ? 'ok' : res.exam.passedCbr ? 'info' : 'error',
+      );
+      await reloadDrivingDataOnly();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  function startExamTimer() {
+    stopExamTimer();
+    examTimer = setInterval(() => {
+      const active = state.drivingActiveExam;
+      if (!active || active.status !== 'in_progress') {
+        stopExamTimer();
+        return;
+      }
+      state.drivingExamElapsedSec = (state.drivingExamElapsedSec || 0) + 1;
+      const remaining = Math.max(0, active.durationSeconds - state.drivingExamElapsedSec);
+      const timerEl = document.getElementById('driving-exam-timer');
+      if (timerEl) {
+        timerEl.textContent = formatExamCountdown(remaining);
+        timerEl.classList.toggle('is-low', remaining <= 300);
+      }
+      if (remaining <= 0) {
+        showToast('Tijd is om — oefenexamen wordt automatisch nagekeken.', 'info');
+        submitActiveDrivingExam();
+      }
+    }, 1000);
+  }
+
+  async function reloadDrivingDataOnly() {
+    if (!bridge.getDrivingDashboard) return;
+    const [dash, mistRes] = await Promise.all([
+      bridge.getDrivingDashboard(),
+      bridge.listDrivingMistakes({
+        topicId: state.drivingMistakeTopic || '',
+        unresolvedOnly: state.drivingMistakeOpenOnly ? 'true' : 'false',
+        limit: 80,
+      }),
+    ]);
+    state.drivingDashboard = dash;
+    state.drivingMistakes = mistRes.mistakes || [];
+    render();
+  }
+
+  async function loadDrivingPracticeSet({ topicId = '', lessonId = '', difficulty = '', mode = 'practice', limit = 10 } = {}) {
+    const res = await bridge.getDrivingPractice({ topicId, lessonId, difficulty, mode, limit });
+    state.drivingPracticeMode = mode;
+    state.drivingPracticeQuestions = res.questions || [];
+    state.drivingPracticeIndex = 0;
+    state.drivingLastFeedback = null;
+    if (state.drivingPracticeQuestions.length === 0) {
+      showToast('Geen oefenvragen gevonden voor dit filter.', 'info');
+    }
+    render();
+  }
 
   function renderToastLayer() {
     const slot = root.querySelector('#polaris-toast-slot');
@@ -261,6 +371,22 @@ export function createPolarisApp({ root, bridge }) {
         state.syncStatus = syncRes;
         state.serverVitals = vitalsRes?.vitals || null;
         state.syncthingInfo = stRes || null;
+      } else if (tab === 'driving' && bridge.getDrivingDashboard) {
+        const [dash, mistRes] = await Promise.all([
+          bridge.getDrivingDashboard(),
+          bridge.listDrivingMistakes({
+            topicId: state.drivingMistakeTopic || '',
+            unresolvedOnly: state.drivingMistakeOpenOnly ? 'true' : 'false',
+            limit: 80,
+          }),
+        ]);
+        if (seq !== loadSeq) return;
+        state.drivingDashboard = dash;
+        state.drivingMistakes = mistRes.mistakes || [];
+        if (state.drivingSubTab === 'cursus' && !state.drivingLesson && dash?.currentLesson?.id) {
+          const lRes = await bridge.getDrivingLesson(dash.currentLesson.id).catch(() => null);
+          if (seq === loadSeq && lRes?.lesson) state.drivingLesson = lRes.lesson;
+        }
       } else if (tab === 'alie' && bridge.hasEmbeddedAlie) {
         const res = await bridge.listAlieSessions();
         if (seq !== loadSeq) return;
@@ -450,6 +576,11 @@ export function createPolarisApp({ root, bridge }) {
       state.cmdResults = null;
       return loadTabData('vault');
     }
+    if (lower === '/rijbewijs' || lower === '/auto' || lower === '/theorie' || lower === '/driving') {
+      state.tab = 'driving';
+      state.cmdResults = null;
+      return loadTabData('driving');
+    }
     if (lower === '/sync' || lower === '/telemetry') {
       state.syncing = true;
       render();
@@ -585,6 +716,7 @@ export function createPolarisApp({ root, bridge }) {
       { id: 'projects', idx: '02', label: 'Execution', short: 'Exec', ico: 'projects', badge: state.dashboard?.counts?.openTasks ?? null },
       { id: 'vault', idx: '03', label: 'Vault', short: 'Vault', ico: 'vault', badge: state.dashboard?.counts?.notes ?? null },
       { id: 'sync', idx: '04', label: 'Telemetry', short: 'Sync', ico: 'sync', badge: null },
+      { id: 'driving', idx: '05', label: 'Rijbewijs', short: 'Auto B', ico: 'car', badge: null },
     ];
 
     const coreStatus = getCoreStatus();
@@ -619,6 +751,7 @@ export function createPolarisApp({ root, bridge }) {
     else if (state.tab === 'projects') stageBody = renderExecutionWorkspace({ state, bridge });
     else if (state.tab === 'vault') stageBody = renderVaultWorkspace({ state, bridge });
     else if (state.tab === 'sync') stageBody = renderTelemetryWorkspace({ state, bridge });
+    else if (state.tab === 'driving') stageBody = renderDrivingWorkspace({ state });
     else if (state.tab === 'alie') stageBody = renderAlieConsole({ state });
 
     root.innerHTML = `
@@ -1041,6 +1174,167 @@ export function createPolarisApp({ root, bridge }) {
           newSession: true,
           mode: btn.dataset.mode || 'general',
         });
+      } else if (action === 'driving-subtab') {
+        state.drivingSubTab = btn.dataset.sub || 'overzicht';
+        if (state.drivingSubTab === 'cursus' && !state.drivingLesson && state.drivingDashboard?.currentLesson?.id) {
+          const lRes = await bridge.getDrivingLesson(state.drivingDashboard.currentLesson.id);
+          state.drivingLesson = lRes.lesson || null;
+        } else if (state.drivingSubTab === 'fouten') {
+          const mistRes = await bridge.listDrivingMistakes({
+            topicId: state.drivingMistakeTopic || '',
+            unresolvedOnly: state.drivingMistakeOpenOnly ? 'true' : 'false',
+            limit: 80,
+          });
+          state.drivingMistakes = mistRes.mistakes || [];
+        }
+        render();
+      } else if (action === 'driving-rec-go') {
+        const recAct = btn.dataset.recAction;
+        if (recAct === 'open_lesson' && btn.dataset.lessonId) {
+          state.drivingSubTab = 'cursus';
+          const lRes = await bridge.getDrivingLesson(btn.dataset.lessonId);
+          state.drivingLesson = lRes.lesson || null;
+          render();
+        } else if (recAct === 'practice_topic' || recAct === 'review_topic') {
+          state.drivingSubTab = 'oefenen';
+          state.drivingPracticeTopic = btn.dataset.topicId || '';
+          state.drivingPracticeDiff = '';
+          await loadDrivingPracticeSet({
+            topicId: state.drivingPracticeTopic,
+            mode: recAct === 'review_topic' ? 'review' : 'practice',
+            limit: 10,
+          });
+        } else if (recAct === 'start_exam') {
+          state.drivingSubTab = 'eind';
+          render();
+        }
+      } else if (action === 'driving-search') {
+        const q = document.getElementById('driving-search-input')?.value?.trim() || '';
+        state.drivingSearchQuery = q;
+        if (!q) {
+          state.drivingSearchResults = null;
+          render();
+        } else {
+          state.drivingSearchResults = await bridge.searchDriving(q);
+          render();
+        }
+      } else if (action === 'driving-clear-search') {
+        state.drivingSearchQuery = '';
+        state.drivingSearchResults = null;
+        render();
+      } else if (action === 'driving-open-lesson') {
+        const id = btn.dataset.id;
+        if (!id) return;
+        state.drivingSubTab = 'cursus';
+        const lRes = await bridge.getDrivingLesson(id);
+        state.drivingLesson = lRes.lesson || null;
+        render();
+      } else if (action === 'driving-save-lesson-notes') {
+        const id = btn.dataset.id;
+        const notes = document.getElementById('driving-lesson-note')?.value ?? '';
+        await bridge.saveDrivingLesson(id, { notes });
+        if (state.drivingLesson?.id === id) state.drivingLesson.userNotes = notes;
+        showToast('Lesnotitie opgeslagen.', 'ok');
+        await reloadDrivingDataOnly();
+      } else if (action === 'driving-toggle-lesson-complete') {
+        const id = btn.dataset.id;
+        const nextCompleted = btn.dataset.completed !== '1';
+        const notes = document.getElementById('driving-lesson-note')?.value ?? state.drivingLesson?.userNotes ?? '';
+        await bridge.saveDrivingLesson(id, { completed: nextCompleted, notes });
+        if (state.drivingLesson?.id === id) {
+          state.drivingLesson.completed = nextCompleted;
+          state.drivingLesson.userNotes = notes;
+        }
+        showToast(nextCompleted ? 'Les afgerond! Start nu de korte lestoets.' : 'Les weer geopend.', 'ok');
+        await reloadDrivingDataOnly();
+      } else if (action === 'driving-start-practice') {
+        const topicId = btn.dataset.topic || '';
+        const lessonId = btn.dataset.lesson || '';
+        const mode = btn.dataset.mode || 'practice';
+        state.drivingSubTab = 'oefenen';
+        state.drivingPracticeTopic = topicId;
+        state.drivingPracticeDiff = '';
+        await loadDrivingPracticeSet({ topicId, lessonId, mode, limit: lessonId ? 10 : 10 });
+      } else if (action === 'driving-load-practice') {
+        const mode = btn.dataset.mode || 'practice';
+        const topicId = mode === 'mixed' ? '' : (document.getElementById('driving-practice-topic')?.value ?? state.drivingPracticeTopic);
+        const difficulty = document.getElementById('driving-practice-diff')?.value ?? state.drivingPracticeDiff;
+        state.drivingPracticeTopic = topicId;
+        state.drivingPracticeDiff = difficulty;
+        await loadDrivingPracticeSet({
+          topicId,
+          difficulty,
+          mode,
+          limit: mode === 'mixed' ? 15 : 10,
+        });
+      } else if (action === 'driving-answer') {
+        const questionId = btn.dataset.qid;
+        const selectedIndex = Number(btn.dataset.idx);
+        const fb = await bridge.submitDrivingAnswer({
+          questionId,
+          selectedIndex,
+          mode: state.drivingPracticeMode || 'practice',
+        });
+        state.drivingLastFeedback = fb;
+        await reloadDrivingDataOnly();
+      } else if (action === 'driving-load-followup') {
+        const followUp = state.drivingLastFeedback?.followUpQuestion;
+        if (followUp) {
+          const insertAt = (state.drivingPracticeIndex || 0) + 1;
+          state.drivingPracticeQuestions.splice(insertAt, 0, followUp);
+          state.drivingPracticeIndex = insertAt;
+          state.drivingLastFeedback = null;
+          render();
+        }
+      } else if (action === 'driving-next-question') {
+        if (state.drivingPracticeIndex + 1 < state.drivingPracticeQuestions.length) {
+          state.drivingPracticeIndex += 1;
+          state.drivingLastFeedback = null;
+          render();
+        }
+      } else if (action === 'driving-start-exam') {
+        const questionCount = Number(btn.dataset.count || 50);
+        const durationSeconds = Number(btn.dataset.duration || 1800);
+        const res = await bridge.startDrivingExam({ questionCount, durationSeconds });
+        state.drivingSubTab = 'eind';
+        state.drivingActiveExam = res.exam;
+        state.drivingExamIndex = 0;
+        state.drivingExamAnswers = {};
+        state.drivingExamElapsedSec = 0;
+        state.drivingExamReview = null;
+        startExamTimer();
+        render();
+      } else if (action === 'driving-exam-jump') {
+        state.drivingExamIndex = Number(btn.dataset.idx || 0);
+        render();
+      } else if (action === 'driving-exam-pick') {
+        const qid = btn.dataset.qid;
+        const idx = Number(btn.dataset.idx);
+        state.drivingExamAnswers[qid] = idx;
+        render();
+      } else if (action === 'driving-submit-exam') {
+        const active = state.drivingActiveExam;
+        if (!active) return;
+        const unanswered = active.questionCount - Object.keys(state.drivingExamAnswers).length;
+        if (unanswered > 0) {
+          openConfirm({
+            title: 'Oefenexamen inleveren',
+            desc: `Je hebt nog ${unanswered} van de ${active.questionCount} vragen niet beantwoord. Onbeantwoorde vragen tellen als fout. Toch inleveren?`,
+            confirmLabel: 'Inleveren & Nakijken',
+            danger: false,
+            onConfirm: () => submitActiveDrivingExam(),
+          });
+        } else {
+          await submitActiveDrivingExam();
+        }
+      } else if (action === 'driving-view-exam') {
+        const res = await bridge.getDrivingExam(Number(btn.dataset.id));
+        state.drivingExamReview = res.exam || null;
+        state.drivingSubTab = 'eind';
+        render();
+      } else if (action === 'driving-close-exam-review') {
+        state.drivingExamReview = null;
+        render();
       } else if (action === 'attach-project' && bridge.attachContext) {
         const res = await bridge.getProject(btn.dataset.id);
         if (res.project) {
@@ -1062,6 +1356,8 @@ export function createPolarisApp({ root, bridge }) {
       state.cmdInput = e.target.value;
     } else if (e.target.id === 'alie-chat-input') {
       state.alieDraft = e.target.value;
+    } else if (e.target.id === 'driving-search-input') {
+      state.drivingSearchQuery = e.target.value;
     }
   });
 
@@ -1081,6 +1377,26 @@ export function createPolarisApp({ root, bridge }) {
     } else if (e.target.id === 'results-block-filter') {
       state.resultsBlockFilter = e.target.value;
       render();
+    } else if (e.target.id === 'driving-practice-topic') {
+      state.drivingPracticeTopic = e.target.value;
+    } else if (e.target.id === 'driving-practice-diff') {
+      state.drivingPracticeDiff = e.target.value;
+    } else if (e.target.id === 'driving-mistake-topic') {
+      state.drivingMistakeTopic = e.target.value;
+      await reloadDrivingDataOnly();
+    } else if (e.target.id === 'driving-mistake-open-only') {
+      state.drivingMistakeOpenOnly = e.target.checked;
+      await reloadDrivingDataOnly();
+    } else if (e.target.classList?.contains('driving-conf-select')) {
+      const topicId = e.target.dataset.topicId;
+      const confidence = e.target.value;
+      try {
+        await bridge.setDrivingConfidence({ topicId, confidence });
+        showToast('Zekerheidsniveau bijgewerkt.', 'ok');
+        await reloadDrivingDataOnly();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
     } else if (e.target.id === 'alie-mobile-select') {
       const sid = e.target.value;
       if (!sid) {
@@ -1128,6 +1444,9 @@ export function createPolarisApp({ root, bridge }) {
       } else if (e.target.id === 'new-task-title') {
         e.preventDefault();
         root.querySelector('[data-action="add-task"]')?.click();
+      } else if (e.target.id === 'driving-search-input') {
+        e.preventDefault();
+        root.querySelector('[data-action="driving-search"]')?.click();
       }
     }
   });
@@ -1168,6 +1487,7 @@ export function createPolarisApp({ root, bridge }) {
     },
     destroy() {
       clearInterval(clockTimer);
+      stopExamTimer();
       clearTimeout(showToast._t);
       if (typeof window !== 'undefined') {
         window.removeEventListener('keydown', handleGlobalKeydown);

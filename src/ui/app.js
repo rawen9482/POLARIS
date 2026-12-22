@@ -57,6 +57,18 @@ const bridge = {
   createBackup: () => callTool('polaris_backup', {}),
   exportSnapshot: () => callTool('polaris_export_snapshot', {}),
 
+  getDrivingDashboard: () => callTool('polaris_driving_dashboard', {}),
+  searchDriving: (query) => callTool('polaris_driving_search', { query }),
+  getDrivingLesson: (lessonId) => callTool('polaris_app_driving_lesson', { lessonId, save: false }),
+  saveDrivingLesson: (lessonId, body) => callTool('polaris_app_driving_lesson', { lessonId, save: true, ...body }),
+  getDrivingPractice: (args) => callTool('polaris_app_driving_practice', args),
+  submitDrivingAnswer: (args) => callTool('polaris_app_driving_answer', args),
+  setDrivingConfidence: (args) => callTool('polaris_app_driving_confidence', args),
+  listDrivingMistakes: (args) => callTool('polaris_app_driving_mistakes', args),
+  startDrivingExam: (args = {}) => callTool('polaris_app_driving_exam', { action: 'start', ...args }),
+  submitDrivingExam: (examId, body) => callTool('polaris_app_driving_exam', { action: 'submit', examId, ...body }),
+  getDrivingExam: (examId) => callTool('polaris_app_driving_exam', { action: 'get', examId }),
+
   async askAlie(text, toast) {
     if (!bridge.canMessageAlie) {
       toast('Open POLARIS in the side pane to message ALIE directly.', 'info');

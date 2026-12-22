@@ -30,14 +30,14 @@ test('SQLite migrations are idempotent, enable WAL + FK, and pass integrity chec
     const mode = db1.prepare('PRAGMA journal_mode').get();
     assert.equal(mode.journal_mode.toLowerCase(), 'wal');
     const migs = db1.prepare('SELECT name FROM schema_migrations ORDER BY name').all();
-    assert.equal(migs.length, 4);
+    assert.equal(migs.length, 5);
     db1.close();
     db1 = null;
 
     // Re-open should be cleanly idempotent
     db2 = openDatabase(dir);
     assert.equal(checkIntegrity(db2).ok, true);
-    assert.equal(db2.prepare('SELECT COUNT(*) as c FROM schema_migrations').get().c, 4);
+    assert.equal(db2.prepare('SELECT COUNT(*) as c FROM schema_migrations').get().c, 5);
     db2.close();
     db2 = null;
   } finally {

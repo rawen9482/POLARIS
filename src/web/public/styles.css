@@ -319,8 +319,8 @@ body {
   z-index: 50;
   background: rgba(8, 11, 18, 0.97);
   border-top: 1px solid var(--line);
-  padding: 6px 6px calc(8px + env(safe-area-inset-bottom));
-  grid-template-columns: repeat(5, 1fr);
+  padding: 6px 4px calc(8px + env(safe-area-inset-bottom));
+  grid-template-columns: repeat(6, 1fr);
   gap: 2px;
 }
 
@@ -1744,6 +1744,153 @@ tbody tr.is-selected { background: var(--blue-soft); }
   font-size: 20px;
   letter-spacing: 0.24em;
   color: var(--text);
+}
+
+/* ============================================================================
+   POLARIS // RIJBEWIJSACADEMIE COMPONENTS
+   ============================================================================ */
+
+.driving-diagram-box {
+  display: flex;
+  justify-content: center;
+  padding: 10px;
+  background: var(--obsidian);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.driving-svg {
+  width: 100%;
+  max-width: 360px;
+  height: auto;
+  display: block;
+}
+
+.driving-rule-card {
+  padding: 13px 15px;
+  background: var(--graphite);
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--blue);
+  border-radius: var(--radius-sm);
+}
+
+.driving-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.driving-option-btn {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  width: 100%;
+  text-align: left;
+  padding: 11px 13px;
+  background: var(--obsidian);
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  font-family: inherit;
+  font-size: 13.5px;
+  line-height: 1.45;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.driving-option-btn:hover:not(:disabled) {
+  border-color: var(--blue);
+  background: var(--blue-soft);
+}
+
+.driving-option-btn.is-selected {
+  border-color: var(--blue);
+  background: var(--blue-soft-2);
+}
+
+.driving-option-btn.is-correct {
+  border-color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.driving-option-btn.is-wrong {
+  border-color: var(--crimson);
+  background: var(--danger-soft);
+}
+
+.driving-opt-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border: 1px solid var(--blue-line);
+  border-radius: var(--radius-xs);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--blue);
+}
+
+.driving-feedback {
+  padding: 14px 15px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--obsidian);
+}
+
+.driving-feedback.is-ok {
+  border-left: 3px solid var(--ok);
+}
+
+.driving-feedback.is-wrong {
+  border-left: 3px solid var(--crimson);
+}
+
+.driving-timer {
+  padding: 4px 10px;
+  border: 1px solid var(--blue-line);
+  border-radius: var(--radius-xs);
+  background: var(--graphite);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--blue);
+}
+
+.driving-timer.is-low {
+  border-color: var(--crimson);
+  color: var(--crimson);
+}
+
+.driving-exam-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(34px, 1fr));
+  gap: 4px;
+}
+
+.exam-cell {
+  min-height: 30px;
+  background: var(--graphite);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+  color: var(--silver);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.exam-cell.is-answered {
+  background: var(--blue-soft);
+  border-color: var(--blue-line);
+  color: var(--text);
+}
+
+.exam-cell.is-current {
+  border-color: var(--crimson);
+  color: var(--crimson);
+  font-weight: 700;
 }
 
 /* ============================================================================

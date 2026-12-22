@@ -159,6 +159,25 @@ const bridge = {
   setTimetableUrl: (url) => api('/api/system/timetable-url', { method: 'POST', body: { url } }),
   createBackup: () => api('/api/system/backup', { method: 'POST', body: {} }),
   exportSnapshot: () => api('/api/system/export', { method: 'POST' }),
+
+  getDrivingDashboard: () => api('/api/driving/dashboard'),
+  searchDriving: (query) => api('/api/driving/search', { query: { query } }),
+  getDrivingLesson: (lessonId) => api(`/api/driving/lessons/${encodeURIComponent(lessonId)}`),
+  saveDrivingLesson: (lessonId, body) =>
+    api(`/api/driving/lessons/${encodeURIComponent(lessonId)}`, { method: 'POST', body }),
+  getDrivingPractice: (query) =>
+    api('/api/driving/practice', {
+      query: {
+        ...query,
+        excludeIds: Array.isArray(query?.excludeIds) ? query.excludeIds.join(',') : '',
+      },
+    }),
+  submitDrivingAnswer: (body) => api('/api/driving/answer', { method: 'POST', body }),
+  setDrivingConfidence: (body) => api('/api/driving/confidence', { method: 'POST', body }),
+  listDrivingMistakes: (query) => api('/api/driving/mistakes', { query }),
+  startDrivingExam: (body = {}) => api('/api/driving/exam/start', { method: 'POST', body }),
+  submitDrivingExam: (examId, body) => api(`/api/driving/exam/${examId}/submit`, { method: 'POST', body }),
+  getDrivingExam: (examId) => api(`/api/driving/exam/${examId}`),
 };
 
 const ui = createPolarisApp({ root, bridge });

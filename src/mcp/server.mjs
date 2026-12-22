@@ -35,6 +35,19 @@ import {
 } from '../core/secrets.mjs';
 import { getHomeDashboard } from '../core/services/dashboard.mjs';
 import {
+  getDrivingDashboard,
+  getLessonDetail,
+  getMockExamDetail,
+  getPracticeSet,
+  listDrivingMistakes,
+  saveLessonProgress,
+  searchDrivingContent,
+  setTopicConfidence,
+  startMockExam,
+  submitMockExam,
+  submitPracticeAnswer,
+} from '../core/services/driving.mjs';
+import {
   deleteProject,
   discoverWorkspaceProjects,
   getProject,
@@ -169,9 +182,9 @@ export function createPolarisServer({
         'Open or refresh the interactive POLARIS Command Center dashboard showing upcoming Windesheim classes, deadlines, active projects, tasks, and sync status.',
       inputSchema: z.object({
         tab: z
-          .enum(['home', 'school', 'projects', 'vault', 'sync'])
+          .enum(['home', 'school', 'projects', 'vault', 'sync', 'driving'])
           .optional()
-          .describe('Optional initial tab to focus when opening POLARIS.'),
+          .describe('Optional initial tab to focus when opening POLARIS (including "driving" for Rijbewijsacademie).'),
       }),
       _meta: {
         ui: { resourceUri: APP_RESOURCE_URI },
@@ -1082,6 +1095,241 @@ export function createPolarisServer({
           Promise.resolve(listDropFiles({ dropDir: resolveDropDir(), limit: 20 })),
         ]);
         return okResult('Loaded local Syncthing status.', { ok: true, syncthing, drop });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_driving_dashboard',
+    {
+      title: 'POLARIS Rijbewijsacademie Dashboard',
+      description:
+        'View current Dutch CBR Category B theory progress, mastery levels across all 10 modules, weak topics, mistake count, mock exam streak, and adaptive next step.',
+      inputSchema: z.object({}),
+    },
+    async () => {
+      try {
+        const remote = getRemote();
+        const data = remote
+          ? await remote.request('GET', '/api/driving/dashboard')
+          : getDrivingDashboard(db);
+        const p = data.progress;
+        return okResult(
+          `POLARIS Rijbewijsacademie (${data.readiness.statusLabel}): ${p.completedLessons}/${p.totalLessons} lessen, ${p.masteredTopics}/${p.totalTopics} onderwerpen beheerst, ${p.overallAccuracyPct}% goed (${p.unresolvedMistakes} open fouten), strenge 50/50-reeks: ${data.examStats.consecutiveStrictStreak}/${data.examStats.strictTarget}. Volgende stap: ${data.recommendation.title}.`,
+          data,
+        );
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_driving_search',
+    {
+      title: 'Search Rijbewijsacademie Content',
+      description: 'Search verified Dutch RVV 1990 lessons, traffic signs, legal rules, and CBR Category B practice questions.',
+      inputSchema: z.object({
+        query: z.string().min(1),
+      }),
+    },
+    async ({ query }) => {
+      try {
+        const remote = getRemote();
+        const res = remote
+          ? await remote.request('GET', '/api/driving/search', { query: { query } })
+          : searchDrivingContent(query);
+        return okResult(
+          `Rijbewijsacademie zoekresultaat "${query}": ${res.lessons.length} les(sen), ${res.questions.length} oefenvraag/vragen.`,
+          res,
+        );
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_app_driving_lesson',
+    {
+      title: 'Get or Save Rijbewijsacademie Lesson (App Only)',
+      description: 'Read or update a Rijbewijsacademie lesson (completion & notes).',
+      inputSchema: z.object({
+        lessonId: z.string().min(1),
+        save: z.boolean().optional(),
+        completed: z.boolean().optional(),
+        notes: z.string().optional(),
+      }),
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async ({ lessonId, save = false, completed, notes }) => {
+      try {
+        const remote = getRemote();
+        if (save) {
+          const res = remote
+            ? await remote.request('POST', `/api/driving/lessons/${encodeURIComponent(lessonId)}`, {
+                body: { completed, notes },
+              })
+            : saveLessonProgress(db, lessonId, { completed, notes });
+          return okResult('Saved lesson progress.', res);
+        }
+        const lesson = remote
+          ? (await remote.request('GET', `/api/driving/lessons/${encodeURIComponent(lessonId)}`)).lesson
+          : getLessonDetail(db, lessonId);
+        return okResult(`Loaded lesson ${lesson.code}.`, { lesson });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_app_driving_practice',
+    {
+      title: 'Get Rijbewijsacademie Practice Set (App Only)',
+      description: 'Fetch adaptive practice questions for Rijbewijsacademie.',
+      inputSchema: z.object({
+        topicId: z.string().optional(),
+        lessonId: z.string().optional(),
+        difficulty: z.string().optional(),
+        mode: z.string().optional(),
+        excludeIds: z.array(z.string()).optional(),
+        limit: z.number().int().min(1).max(50).optional(),
+      }),
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async (args = {}) => {
+      try {
+        const remote = getRemote();
+        const res = remote
+          ? await remote.request('GET', '/api/driving/practice', {
+              query: {
+                ...args,
+                excludeIds: Array.isArray(args.excludeIds) ? args.excludeIds.join(',') : '',
+              },
+            })
+          : getPracticeSet(db, args);
+        return okResult(`Loaded ${res.questions.length} questions.`, res);
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_app_driving_answer',
+    {
+      title: 'Submit Rijbewijsacademie Answer (App Only)',
+      description: 'Grade a practice answer, update adaptive mastery, and log mistakes.',
+      inputSchema: z.object({
+        questionId: z.string().min(1),
+        selectedIndex: z.number().int(),
+        mode: z.string().optional(),
+      }),
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async (args) => {
+      try {
+        const remote = getRemote();
+        const res = remote
+          ? await remote.request('POST', '/api/driving/answer', { body: args })
+          : submitPracticeAnswer(db, args);
+        return okResult(res.isCorrect ? 'Correct.' : 'Incorrect.', res);
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_app_driving_confidence',
+    {
+      title: 'Set Rijbewijsacademie Confidence (App Only)',
+      description: 'Save self-reported confidence for a topic.',
+      inputSchema: z.object({
+        topicId: z.string().min(1),
+        confidence: z.enum(['onzeker', 'gemiddeld', 'zeker']),
+      }),
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async (args) => {
+      try {
+        const remote = getRemote();
+        const topic = remote
+          ? (await remote.request('POST', '/api/driving/confidence', { body: args })).topic
+          : setTopicConfidence(db, args.topicId, args.confidence);
+        return okResult('Confidence updated.', { topic });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_app_driving_mistakes',
+    {
+      title: 'List Rijbewijsacademie Mistakes (App Only)',
+      description: 'Fetch personal mistake log entries.',
+      inputSchema: z.object({
+        topicId: z.string().optional(),
+        unresolvedOnly: z.boolean().optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+      }),
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async (args = {}) => {
+      try {
+        const remote = getRemote();
+        const data = remote
+          ? await remote.request('GET', '/api/driving/mistakes', { query: args })
+          : { mistakes: listDrivingMistakes(db, args) };
+        return okResult(`Loaded ${data.mistakes.length} mistakes.`, data);
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'polaris_app_driving_exam',
+    {
+      title: 'Manage Rijbewijsacademie Mock Exam (App Only)',
+      description: 'Start, submit, or review a 50-question timed CBR mock exam.',
+      inputSchema: z.object({
+        action: z.enum(['start', 'submit', 'get']),
+        examId: z.number().int().optional(),
+        questionCount: z.number().int().optional(),
+        durationSeconds: z.number().int().optional(),
+        answers: z.record(z.string(), z.number().int()).optional(),
+        elapsedSeconds: z.number().int().optional(),
+      }),
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async (args) => {
+      try {
+        const remote = getRemote();
+        if (args.action === 'start') {
+          const data = remote
+            ? await remote.request('POST', '/api/driving/exam/start', {
+                body: { questionCount: args.questionCount, durationSeconds: args.durationSeconds },
+              })
+            : { exam: startMockExam(db, args) };
+          return okResult(`Started exam #${data.exam.id}.`, data);
+        }
+        if (args.action === 'submit') {
+          const data = remote
+            ? await remote.request('POST', `/api/driving/exam/${args.examId}/submit`, {
+                body: { answers: args.answers || {}, elapsedSeconds: args.elapsedSeconds || 0 },
+              })
+            : { exam: submitMockExam(db, args.examId, args) };
+          return okResult(`Submitted exam #${data.exam.id}.`, data);
+        }
+        const data = remote
+          ? await remote.request('GET', `/api/driving/exam/${args.examId}`)
+          : { exam: getMockExamDetail(db, args.examId) };
+        return okResult(`Loaded exam #${data.exam.id}.`, data);
       } catch (err) {
         return errResult(err);
       }

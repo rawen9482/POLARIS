@@ -41,6 +41,19 @@ import {
 } from '../core/secrets.mjs';
 import { getHomeDashboard } from '../core/services/dashboard.mjs';
 import {
+  getDrivingDashboard,
+  getLessonDetail,
+  getMockExamDetail,
+  getPracticeSet,
+  listDrivingMistakes,
+  saveLessonProgress,
+  searchDrivingContent,
+  setTopicConfidence,
+  startMockExam,
+  submitMockExam,
+  submitPracticeAnswer,
+} from '../core/services/driving.mjs';
+import {
   deleteProject,
   discoverWorkspaceProjects,
   getProject,
@@ -612,6 +625,86 @@ export function createPolarisWebServer({
         if (method === 'POST' && pathname === '/api/vault/mastery') {
           const body = await readJsonBody(req);
           return sendJson(res, 200, { item: upsertMastery(db, body) });
+        }
+
+        // POLARIS // RIJBEWIJSACADEMIE (Dutch CBR Category B Theory)
+        if (method === 'GET' && pathname === '/api/driving/dashboard') {
+          return sendJson(res, 200, getDrivingDashboard(db));
+        }
+
+        if (method === 'GET' && pathname === '/api/driving/search') {
+          const q = urlObj.searchParams.get('query') || '';
+          return sendJson(res, 200, searchDrivingContent(q));
+        }
+
+        const drivingLessonMatch = pathname.match(/^\/api\/driving\/lessons\/([^/]+)$/);
+        if (drivingLessonMatch) {
+          const lessonId = safeDecodeUriComponent(drivingLessonMatch[1]);
+          if (lessonId === null) return sendJson(res, 400, { ok: false, error: 'Invalid URL encoding.' });
+          if (method === 'GET') {
+            return sendJson(res, 200, { lesson: getLessonDetail(db, lessonId) });
+          }
+          if (method === 'POST') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, saveLessonProgress(db, lessonId, body));
+          }
+        }
+
+        if (method === 'GET' && pathname === '/api/driving/practice') {
+          const excludeRaw = urlObj.searchParams.get('excludeIds') || '';
+          const excludeIds = excludeRaw ? excludeRaw.split(',').filter(Boolean) : [];
+          return sendJson(
+            res,
+            200,
+            getPracticeSet(db, {
+              topicId: urlObj.searchParams.get('topicId') || '',
+              lessonId: urlObj.searchParams.get('lessonId') || '',
+              difficulty: urlObj.searchParams.get('difficulty') || '',
+              mode: urlObj.searchParams.get('mode') || 'practice',
+              excludeIds,
+              limit: Number(urlObj.searchParams.get('limit') || 10),
+            }),
+          );
+        }
+
+        if (method === 'POST' && pathname === '/api/driving/answer') {
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, submitPracticeAnswer(db, body));
+        }
+
+        if (method === 'POST' && pathname === '/api/driving/confidence') {
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, { topic: setTopicConfidence(db, body.topicId, body.confidence) });
+        }
+
+        if (method === 'GET' && pathname === '/api/driving/mistakes') {
+          return sendJson(
+            res,
+            200,
+            {
+              mistakes: listDrivingMistakes(db, {
+                topicId: urlObj.searchParams.get('topicId') || '',
+                unresolvedOnly: urlObj.searchParams.get('unresolvedOnly') === 'true',
+                limit: Number(urlObj.searchParams.get('limit') || 60),
+              }),
+            },
+          );
+        }
+
+        if (method === 'POST' && pathname === '/api/driving/exam/start') {
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, { exam: startMockExam(db, body) });
+        }
+
+        const drivingExamSubmitMatch = pathname.match(/^\/api\/driving\/exam\/(\d+)\/submit$/);
+        if (method === 'POST' && drivingExamSubmitMatch) {
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, { exam: submitMockExam(db, Number(drivingExamSubmitMatch[1]), body) });
+        }
+
+        const drivingExamGetMatch = pathname.match(/^\/api\/driving\/exam\/(\d+)$/);
+        if (method === 'GET' && drivingExamGetMatch) {
+          return sendJson(res, 200, { exam: getMockExamDetail(db, Number(drivingExamGetMatch[1])) });
         }
 
         // Sync, Backups, Exports & Timetable URL Secret
