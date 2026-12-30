@@ -138,7 +138,7 @@ export function renderCoreWorkspace({ state, bridge, coreStatus }) {
 
         <!-- CENTERPIECE: POLARIS DUAL-COLOR AI CORE -->
         <div class="orbit-core-column">
-          <canvas id="orbitCoreCanvas" class="orbit-canvas" title="Click to focus POLARIS command bar"></canvas>
+          <canvas id="orbitCoreCanvas" class="orbit-canvas" title="Click to open POLARIS Messages (Element)"></canvas>
           <div class="core-kicker ${kickerCls}">POLARIS CORE // ${esc(coreStatus.toUpperCase())}</div>
           <h2 class="core-greeting">${esc(getAmsterdamGreeting())}.</h2>
           <p class="core-readout">
@@ -225,45 +225,12 @@ export function renderCoreWorkspace({ state, bridge, coreStatus }) {
         </section>
       </div>
 
-      <!-- POLARIS COMMAND INTERFACE -->
+      <!-- POLARIS QUICK ACTIONS -->
       <div class="cmd-dock-wrap">
-        ${
-          state.cmdResults
-            ? `<div class="cmd-results-tray">
-                <div class="band-header">
-                  <span class="band-kicker">SEARCH // "${esc(state.cmdResults.query)}"</span>
-                  <button class="hud-link" data-action="close-cmd-results">CLOSE [ESC]</button>
-                </div>
-                ${
-                  state.cmdResults.docs.length === 0 && state.cmdResults.notes.length === 0
-                    ? `<div class="band-meta">No matching school documents or Knowledge Vault notes.</div>`
-                    : `
-                  ${state.cmdResults.notes
-                    .map(
-                      (n) => `<div class="hud-line"><strong>[NOTE] ${esc(n.title)}</strong><button class="hud-link" data-action="go-tab" data-tab="vault">OPEN VAULT</button></div>`,
-                    )
-                    .join('')}
-                  ${state.cmdResults.docs
-                    .map(
-                      (doc) => `<div class="hud-line">
-                        <span><strong>[${esc(doc.courseBlock)}]</strong> ${esc(doc.tocTitle || doc.filename)}</span>
-                        ${bridge.canOpenFile ? `<button class="hud-link" data-action="open-file" data-doc-id="${esc(doc.id)}" data-path="${esc(doc.absPath)}">OPEN</button>` : `<span class="mono">${esc(doc.rootName)}</span>`}
-                      </div>`,
-                    )
-                    .join('')}`
-                }
-              </div>`
-            : ''
-        }
-        <div class="cmd-bar">
-          <span class="cmd-prefix">${bridge.canMessageAlie ? 'ALIE>' : 'CMD>'}</span>
-          <input id="home-cmd-input" type="text" placeholder="${esc(cmdPlaceholder)}" value="${esc(state.cmdInput)}" />
-          <span class="cmd-kbd" title="Press / to focus">/</span>
-          <button class="btn btn-sm btn-primary" data-action="run-cmd">Execute</button>
-        </div>
         <div class="cmd-chips">
           ${bridge.canMessageAlie ? `<button class="cmd-chip is-emphasis" data-action="ask-next-prep">${icon('target', { size: 11 })} Volgende Les Voorbereiden</button>` : ''}
           ${bridge.canMessageAlie ? `<button class="cmd-chip is-emphasis" data-action="ask-briefing">${icon('spark', { size: 11 })} Dagelijkse Briefing</button>` : ''}
+          <button class="cmd-chip" data-action="go-tab" data-tab="messages">${icon('message', { size: 11 })} Element Chat</button>
           <button class="cmd-chip" data-action="sync-timetable">${icon('sync', { size: 11 })} Sync Timetable</button>
           <button class="cmd-chip" data-action="go-school-results">${icon('award', { size: 11 })} KM1–KM5 Radar</button>
           <button class="cmd-chip" data-action="open-python-course">${icon('book', { size: 11 })} Python M0–M10</button>

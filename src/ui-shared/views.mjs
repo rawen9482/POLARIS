@@ -711,8 +711,8 @@ export function createPolarisApp({ root, bridge }) {
         status: coreStatus,
         interactive: true,
         onPulse: () => {
-          const inp = document.getElementById('home-cmd-input');
-          if (inp) inp.focus();
+          state.tab = 'messages';
+          loadTabData('messages');
         },
       });
       return;
@@ -825,7 +825,7 @@ export function createPolarisApp({ root, bridge }) {
             <span class="live-clock-text" id="liveAmsterdamClock">${esc(getAmsterdamClock())}</span>
             <span class="live-status-pill ${pillCls}"><span class="pulse-dot ${dotCls}"></span>${statusText}</span>
             ${
-              bridge.hasEmbeddedAlie
+              bridge.hasEmbeddedAlie && !bridge.hasMatrixBots
                 ? `<button class="alie-launch-btn ${state.tab === 'alie' ? 'active' : ''}" data-action="go-tab" data-tab="alie" title="Open ALIE Neural Console">${icon('spark', { size: 12 })} ALIE</button>`
                 : ''
             }
