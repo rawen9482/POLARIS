@@ -82,11 +82,13 @@ export function getServerVitals({ dataDir = process.cwd() } = {}) {
   if (process.platform === 'linux') {
     const statuses = checkUserServices([
       'polaris-web.service',
+      'polaris-matrix.service',
       'syncthing.service',
       'antigravity-cli-daemon.service',
     ]);
     services = {
       polarisWeb: statuses['polaris-web.service'],
+      polarisMatrix: statuses['polaris-matrix.service'],
       syncthing: statuses['syncthing.service'],
       alieDaemon: statuses['antigravity-cli-daemon.service'],
     };

@@ -70,6 +70,10 @@ const bridge = {
   submitDrivingExam: (examId, body) => callTool('polaris_app_driving_exam', { action: 'submit', examId, ...body }),
   getDrivingExam: (examId) => callTool('polaris_app_driving_exam', { action: 'get', examId }),
 
+  canEmbedElement: false,
+  getMatrixStatus: () => callTool('polaris_matrix_status', {}),
+  createMatrixBackup: () => callTool('polaris_app_matrix_backup', {}),
+
   async askAlie(text, toast) {
     if (!bridge.canMessageAlie) {
       toast('Open POLARIS in the side pane to message ALIE directly.', 'info');

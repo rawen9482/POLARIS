@@ -21,6 +21,13 @@ import {
   updateAlieSessionConversationId,
 } from '../core/alie-bridge.mjs';
 import { getDefaultSchoolRoots, getDefaultTineNotesRoot, getDefaultWorkspaceRoot, resolveDataDir } from '../core/config.mjs';
+import {
+  createMatrixBackup,
+  getDefaultMatrixConfig,
+  getMatrixStatus,
+  proxyMatrixRequest,
+  serveElementStaticAsset,
+} from '../core/matrix.mjs';
 import { scanTineNotes } from '../core/tine-indexer.mjs';
 import { checkIntegrity, createBackup, listBackups, openDatabase } from '../core/db.mjs';
 import {
@@ -224,11 +231,11 @@ function readJsonBody(req) {
 
 function setSecurityHeaders(res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;",
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self';",
   );
 }
 
@@ -295,8 +302,10 @@ export function createPolarisWebServer({
   memoryDb = false,
   alieRunner = null,
   loginRateLimit = {},
+  matrixConfig = null,
 } = {}) {
   const db = openDatabase(dataDir, { memory: memoryDb });
+  const resolvedMatrix = { ...getDefaultMatrixConfig(dataDir), ...(matrixConfig || {}) };
   const tokenInfo = apiToken
     ? { token: apiToken, created: false }
     : ensureWebApiToken(dataDir);
@@ -362,6 +371,51 @@ export function createPolarisWebServer({
         setSecurityHeaders(res);
         res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
         res.end(PWA_ICON_SVG);
+        return;
+      }
+
+      // Matrix Discovery & Client-Server API reverse proxy (Tailnet HTTPS -> local Tuwunel)
+      const requestProto = isHttpsRequest(req) ? 'https' : 'http';
+      const requestOrigin = `${requestProto}://${req.headers.host || resolvedMatrix.publicServerName}`;
+
+      if (pathname === '/.well-known/matrix/client') {
+        if (method === 'OPTIONS') {
+          res.writeHead(204, {
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Methods': 'GET, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+          });
+          res.end();
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'no-cache',
+        });
+        res.end(
+          JSON.stringify({
+            'm.homeserver': {
+              base_url: requestOrigin,
+            },
+          }),
+        );
+        return;
+      }
+
+      if (pathname.startsWith('/_matrix/')) {
+        proxyMatrixRequest(req, res, { targetBaseUrl: resolvedMatrix.homeserverLocalUrl });
+        return;
+      }
+
+      // Official Element Web static client served under /element/
+      if ((method === 'GET' || method === 'HEAD') && (pathname === '/element' || pathname.startsWith('/element/'))) {
+        serveElementStaticAsset(req, res, {
+          elementWebDir: resolvedMatrix.elementWebDir,
+          pathname,
+          origin: requestOrigin,
+          serverName: resolvedMatrix.publicServerName,
+        });
         return;
       }
 
@@ -733,6 +787,22 @@ export function createPolarisWebServer({
           return sendJson(res, 200, { ok: true, vitals: getServerVitals({ dataDir }) });
         }
 
+        if (method === 'GET' && pathname === '/api/matrix/status') {
+          const status = await getMatrixStatus(resolvedMatrix);
+          return sendJson(res, 200, { ok: true, matrix: status });
+        }
+
+        if (method === 'POST' && pathname === '/api/matrix/backup') {
+          const result = await createMatrixBackup(resolvedMatrix);
+          logActivity(db, {
+            category: 'system',
+            action: 'matrix_backup',
+            summary: `Created Matrix homeserver backup ${result.filename} (${result.sizeBytes} bytes).`,
+            entityType: 'backup',
+          });
+          return sendJson(res, 200, result);
+        }
+
         if (method === 'GET' && pathname === '/api/system/syncthing') {
           const [syncthing, drop] = await Promise.all([
             getSyncthingStatus(),
@@ -1012,6 +1082,11 @@ if (isMain) {
     parseCliOption(cliArgs, 'auto-sync-hours', process.env.POLARIS_AUTO_SYNC_HOURS || '0'),
   );
   const dailyBackup = cliArgs.includes('--daily-backup') || process.env.POLARIS_DAILY_BACKUP === 'true';
+  const matrixUrl = parseCliOption(cliArgs, 'matrix-url', process.env.POLARIS_MATRIX_URL || null);
+  const elementDir = parseCliOption(cliArgs, 'element-dir', process.env.POLARIS_ELEMENT_DIR || null);
+  const matrixConfig = {};
+  if (matrixUrl) matrixConfig.homeserverLocalUrl = matrixUrl;
+  if (elementDir) matrixConfig.elementWebDir = elementDir;
 
   const instance = createPolarisWebServer({
     dataDir,
@@ -1019,6 +1094,7 @@ if (isMain) {
     port,
     autoSyncHours,
     dailyBackup,
+    matrixConfig: Object.keys(matrixConfig).length > 0 ? matrixConfig : null,
   });
 
   const info = await instance.start();

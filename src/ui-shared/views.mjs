@@ -11,6 +11,7 @@ import { renderAlieConsole } from './workspaces/alie.mjs';
 import { renderCoreWorkspace } from './workspaces/core.mjs';
 import { renderDrivingWorkspace } from './workspaces/driving.mjs';
 import { renderExecutionWorkspace } from './workspaces/execution.mjs';
+import { renderMessagesWorkspace } from './workspaces/messages.mjs';
 import { renderSchoolWorkspace } from './workspaces/school.mjs';
 import { renderTelemetryWorkspace } from './workspaces/telemetry.mjs';
 import { renderVaultWorkspace } from './workspaces/vault.mjs';
@@ -95,6 +96,12 @@ export function createPolarisApp({ root, bridge }) {
     drivingExamAnswers: {},
     drivingExamElapsedSec: 0,
     drivingExamReview: null,
+
+    messagesSubTab: 'client',
+    messagesExpanded: false,
+    matrixStatus: null,
+    matrixUnreadCount: 0,
+    matrixBackingUp: false,
   };
 
   function stopExamTimer() {
@@ -362,15 +369,21 @@ export function createPolarisApp({ root, bridge }) {
         state.notes = notesRes.notes || [];
         state.mastery = masteryRes.items || [];
       } else if (tab === 'sync') {
-        const [syncRes, vitalsRes, stRes] = await Promise.all([
+        const [syncRes, vitalsRes, stRes, matrixRes] = await Promise.all([
           bridge.getSyncStatus({ historyLimit: 20 }),
           bridge.getServerVitals ? bridge.getServerVitals().catch(() => null) : Promise.resolve(null),
           bridge.getSyncthingInfo ? bridge.getSyncthingInfo().catch(() => null) : Promise.resolve(null),
+          bridge.getMatrixStatus ? bridge.getMatrixStatus().catch(() => null) : Promise.resolve(null),
         ]);
         if (seq !== loadSeq) return;
         state.syncStatus = syncRes;
         state.serverVitals = vitalsRes?.vitals || null;
         state.syncthingInfo = stRes || null;
+        if (matrixRes?.matrix) state.matrixStatus = matrixRes.matrix;
+      } else if (tab === 'messages' && bridge.getMatrixStatus) {
+        const matrixRes = await bridge.getMatrixStatus().catch(() => null);
+        if (seq !== loadSeq) return;
+        state.matrixStatus = matrixRes?.matrix || null;
       } else if (tab === 'driving' && bridge.getDrivingDashboard) {
         const [dash, mistRes] = await Promise.all([
           bridge.getDrivingDashboard(),
@@ -581,6 +594,11 @@ export function createPolarisApp({ root, bridge }) {
       state.cmdResults = null;
       return loadTabData('driving');
     }
+    if (lower === '/messages' || lower === '/chat' || lower === '/element' || lower === '/matrix') {
+      state.tab = 'messages';
+      state.cmdResults = null;
+      return loadTabData('messages');
+    }
     if (lower === '/sync' || lower === '/telemetry') {
       state.syncing = true;
       render();
@@ -717,6 +735,14 @@ export function createPolarisApp({ root, bridge }) {
       { id: 'vault', idx: '03', label: 'Vault', short: 'Vault', ico: 'vault', badge: state.dashboard?.counts?.notes ?? null },
       { id: 'sync', idx: '04', label: 'Telemetry', short: 'Sync', ico: 'sync', badge: null },
       { id: 'driving', idx: '05', label: 'Rijbewijs', short: 'Auto B', ico: 'car', badge: null },
+      {
+        id: 'messages',
+        idx: '06',
+        label: 'Messages',
+        short: 'Msgs',
+        ico: 'message',
+        badge: state.matrixUnreadCount > 0 ? state.matrixUnreadCount : null,
+      },
     ];
 
     const coreStatus = getCoreStatus();
@@ -752,6 +778,7 @@ export function createPolarisApp({ root, bridge }) {
     else if (state.tab === 'vault') stageBody = renderVaultWorkspace({ state, bridge });
     else if (state.tab === 'sync') stageBody = renderTelemetryWorkspace({ state, bridge });
     else if (state.tab === 'driving') stageBody = renderDrivingWorkspace({ state });
+    else if (state.tab === 'messages') stageBody = renderMessagesWorkspace({ state, bridge });
     else if (state.tab === 'alie') stageBody = renderAlieConsole({ state });
 
     root.innerHTML = `
@@ -798,6 +825,7 @@ export function createPolarisApp({ root, bridge }) {
           <button class="dock-btn ${state.tab === item.id ? 'active' : ''}" data-action="go-tab" data-tab="${item.id}">
             ${icon(item.ico, { size: 17 })}
             <span>${item.short}</span>
+            ${item.id === 'messages' && item.badge ? `<span class="dock-badge" id="mobile-msg-badge">${item.badge}</span>` : ''}
           </button>`,
           )
           .join('')}
@@ -821,6 +849,38 @@ export function createPolarisApp({ root, bridge }) {
     const el = document.getElementById('liveAmsterdamClock');
     if (el) el.textContent = getAmsterdamClock();
   }, 30000);
+
+  // Safely poll same-origin Element Web document.title for unread counts (e.g., "Element [3] | Room")
+  // without touching any E2EE message content or reloading the embedded iframe.
+  const elementUnreadTimer = setInterval(() => {
+    if (state.tab !== 'messages' || state.messagesSubTab !== 'client') return;
+    const frame = document.getElementById('polaris-element-frame');
+    if (!frame) return;
+    try {
+      const title = frame.contentDocument?.title || '';
+      const m = title.match(/[\[(](\d+)[\])]/);
+      const count = m ? Number(m[1]) : 0;
+      if (Number.isFinite(count) && count !== state.matrixUnreadCount) {
+        state.matrixUnreadCount = count;
+        const navBtn = root.querySelector('.top-nav-btn[data-tab="messages"]');
+        if (navBtn) {
+          let cntEl = navBtn.querySelector('.cnt');
+          if (count > 0) {
+            if (!cntEl) {
+              cntEl = document.createElement('span');
+              cntEl.className = 'cnt';
+              navBtn.appendChild(cntEl);
+            }
+            cntEl.textContent = String(count);
+          } else if (cntEl) {
+            cntEl.remove();
+          }
+        }
+      }
+    } catch {
+      // Cross-origin or iframe still loading — ignore safely
+    }
+  }, 3000);
 
   async function handleLogin() {
     const token = document.getElementById('login-token')?.value?.trim();
@@ -1343,6 +1403,36 @@ export function createPolarisApp({ root, bridge }) {
       } else if (action === 'driving-close-exam-review') {
         state.drivingExamReview = null;
         render();
+      } else if (action === 'messages-subtab') {
+        state.messagesSubTab = btn.dataset.sub || 'client';
+        render();
+      } else if (action === 'messages-toggle-expand') {
+        state.messagesExpanded = !state.messagesExpanded;
+        const shell = root.querySelector('.messages-client-shell');
+        if (shell) {
+          shell.classList.toggle('is-expanded', state.messagesExpanded);
+          btn.textContent = state.messagesExpanded ? 'Compact View' : 'Focus Height';
+        } else {
+          render();
+        }
+      } else if (action === 'messages-reload-frame') {
+        const frame = document.getElementById('polaris-element-frame');
+        if (frame) {
+          frame.src = '/element/';
+          showToast('Reloading Element client...', 'info');
+        }
+      } else if (action === 'matrix-backup' && bridge.createMatrixBackup) {
+        state.matrixBackingUp = true;
+        render();
+        try {
+          const res = await bridge.createMatrixBackup();
+          showToast(`Matrix backup saved: ${res.filename}`, 'ok');
+          const matrixRes = await bridge.getMatrixStatus().catch(() => null);
+          if (matrixRes?.matrix) state.matrixStatus = matrixRes.matrix;
+        } finally {
+          state.matrixBackingUp = false;
+          render();
+        }
       } else if (action === 'attach-project' && bridge.attachContext) {
         const res = await bridge.getProject(btn.dataset.id);
         if (res.project) {
@@ -1495,6 +1585,7 @@ export function createPolarisApp({ root, bridge }) {
     },
     destroy() {
       clearInterval(clockTimer);
+      clearInterval(elementUnreadTimer);
       stopExamTimer();
       clearTimeout(showToast._t);
       if (typeof window !== 'undefined') {

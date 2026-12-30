@@ -39,6 +39,7 @@ const bridge = {
   canAttachContext: false,
   canOpenFile: true,
   canOpenLocalPath: false,
+  canEmbedElement: true,
   canLogout: true,
   modeLabel: 'WEB // PWA',
 
@@ -179,6 +180,9 @@ const bridge = {
   startDrivingExam: (body = {}) => api('/api/driving/exam/start', { method: 'POST', body }),
   submitDrivingExam: (examId, body) => api(`/api/driving/exam/${examId}/submit`, { method: 'POST', body }),
   getDrivingExam: (examId) => api(`/api/driving/exam/${examId}`),
+
+  getMatrixStatus: () => api('/api/matrix/status'),
+  createMatrixBackup: () => api('/api/matrix/backup', { method: 'POST', body: {} }),
 };
 
 const ui = createPolarisApp({ root, bridge });

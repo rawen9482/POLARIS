@@ -11,6 +11,7 @@ import {
 import { z } from 'zod';
 
 import { getDefaultSchoolRoots, getDefaultTineNotesRoot, getDefaultWorkspaceRoot, resolveDataDir } from '../core/config.mjs';
+import { createMatrixBackup, getDefaultMatrixConfig, getMatrixStatus } from '../core/matrix.mjs';
 import { scanTineNotes } from '../core/tine-indexer.mjs';
 import { checkIntegrity, createBackup, listBackups, openDatabase } from '../core/db.mjs';
 import {
@@ -183,9 +184,9 @@ export function createPolarisServer({
         'Open or refresh the interactive POLARIS Command Center dashboard showing upcoming Windesheim classes, deadlines, active projects, tasks, and sync status.',
       inputSchema: z.object({
         tab: z
-          .enum(['home', 'school', 'projects', 'vault', 'sync', 'driving'])
+          .enum(['home', 'school', 'projects', 'vault', 'sync', 'driving', 'messages'])
           .optional()
-          .describe('Optional initial tab to focus when opening POLARIS (including "driving" for Rijbewijsacademie).'),
+          .describe('Optional initial tab to focus when opening POLARIS (including "driving" for Rijbewijsacademie and "messages" for Element/Matrix).'),
       }),
       _meta: {
         ui: { resourceUri: APP_RESOURCE_URI },
@@ -1363,6 +1364,54 @@ export function createPolarisServer({
           ? await remote.request('GET', `/api/driving/exam/${args.examId}`)
           : { exam: getMockExamDetail(db, args.examId) };
         return okResult(`Loaded exam #${data.exam.id}.`, data);
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  // Matrix / Element messaging diagnostics & backups
+  server.registerTool(
+    'polaris_matrix_status',
+    {
+      title: 'POLARIS Matrix & Element Status',
+      description:
+        'Check live status of the private POLARIS Matrix homeserver (Tuwunel), Element Web client, E2EE/federation policy, and recent Matrix backups.',
+      inputSchema: z.object({}),
+    },
+    async () => {
+      try {
+        const remote = getRemote();
+        const data = remote
+          ? await remote.request('GET', '/api/matrix/status')
+          : { ok: true, matrix: await getMatrixStatus(getDefaultMatrixConfig(dataDir)) };
+        const m = data.matrix;
+        return okResult(
+          `Matrix (${m.serverName}): ${m.online ? `ONLINE (${m.serverSoftware}, spec ${m.latestMatrixVersion || '?'})` : `OFFLINE (${m.error || 'unreachable'})`} | Element Web: ${m.elementInstalled ? `v${m.elementVersion || 'installed'}` : 'missing'} | Federation: ${m.federationEnabled === false ? 'disabled' : String(m.federationEnabled)} | Registration: ${m.registrationEnabled === false ? 'closed' : String(m.registrationEnabled)} | Backups: ${m.backupCount}.`,
+          data,
+        );
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  registerAppTool(
+    server,
+    'polaris_app_matrix_backup',
+    {
+      title: 'Create Matrix Backup (App)',
+      description: 'Create an archive backup of the Matrix homeserver data directory and configuration.',
+      inputSchema: z.object({}),
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async () => {
+      try {
+        const remote = getRemote();
+        const res = remote
+          ? await remote.request('POST', '/api/matrix/backup', { body: {} })
+          : await createMatrixBackup(getDefaultMatrixConfig(dataDir));
+        return okResult(`Created Matrix backup ${res.filename}.`, res);
       } catch (err) {
         return errResult(err);
       }

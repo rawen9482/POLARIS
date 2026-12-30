@@ -119,9 +119,15 @@ export function renderTelemetryWorkspace({ state, bridge }) {
               v.services
                 ? `
             <div class="hud-line"><span>polaris-web.service</span>${svcTag(v.services.polarisWeb)}</div>
+            <div class="hud-line"><span>polaris-matrix.service</span>${svcTag(v.services.polarisMatrix || 'n/a')}</div>
             <div class="hud-line"><span>syncthing.service</span>${svcTag(v.services.syncthing)}</div>
             <div class="hud-line"><span>antigravity-cli-daemon</span>${svcTag(v.services.alieDaemon)}</div>`
                 : `<div class="hud-line"><span>Linux systemd unit checks</span><span class="band-meta">Reported when running on Debian server host</span></div>`
+            }
+            ${
+              state.matrixStatus
+                ? `<div class="hud-line"><span>Matrix Homeserver</span><span class="tag ${state.matrixStatus.online ? 'tag-ok' : 'tag-danger'}">${state.matrixStatus.online ? esc(state.matrixStatus.serverSoftware || 'ONLINE') : 'OFFLINE'}</span></div>`
+                : ''
             }
             <div class="hud-line"><span>Captured</span><span class="mono">${esc(formatDateTime(v.capturedAt))}</span></div>
           </div>

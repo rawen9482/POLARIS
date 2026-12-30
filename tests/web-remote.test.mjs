@@ -33,8 +33,9 @@ test('web server enforces token/cookie auth, serves PWA assets with CSP, and sup
     // 2. PWA shell & manifest serve cleanly with security headers
     const indexRes = await fetch(`${base}/`);
     assert.equal(indexRes.status, 200);
-    assert.equal(indexRes.headers.get('x-frame-options'), 'DENY');
+    assert.equal(indexRes.headers.get('x-frame-options'), 'SAMEORIGIN');
     assert.ok(indexRes.headers.get('content-security-policy').includes("default-src 'self'"));
+    assert.ok(indexRes.headers.get('content-security-policy').includes("frame-src 'self'"));
 
     const manifestRes = await fetch(`${base}/manifest.webmanifest`);
     assert.equal(manifestRes.status, 200);
