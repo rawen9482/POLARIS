@@ -99,6 +99,7 @@ export function createPolarisApp({ root, bridge }) {
 
     messagesSubTab: 'client',
     messagesExpanded: false,
+    messagesRoomId: '',
     matrixStatus: null,
     matrixUnreadCount: 0,
     matrixBackingUp: false,
@@ -545,7 +546,24 @@ export function createPolarisApp({ root, bridge }) {
     }
   }
 
-  async function dispatchAliePrompt(prompt, { mode = 'general', newSession = false } = {}) {
+  async function dispatchAliePrompt(prompt, { mode = 'general', newSession = false, label = '' } = {}) {
+    if (bridge.hasMatrixBots && bridge.dispatchMatrixAgent) {
+      const res = await bridge.dispatchMatrixAgent({
+        agent: 'alie',
+        prompt,
+        mode,
+        label,
+        newSession,
+      });
+      if (res?.ok && res.roomId) {
+        state.messagesRoomId = res.roomId;
+        state.tab = 'messages';
+        state.messagesSubTab = 'client';
+        showToast('Verstuurd naar ✦ ALIE in Element!', 'ok');
+        await loadTabData('messages');
+        return res;
+      }
+    }
     if (bridge.hasEmbeddedAlie) {
       return sendEmbeddedAliePrompt(prompt, { newSession, mode });
     }
@@ -1418,8 +1436,28 @@ export function createPolarisApp({ root, bridge }) {
       } else if (action === 'messages-reload-frame') {
         const frame = document.getElementById('polaris-element-frame');
         if (frame) {
-          frame.src = '/element/';
+          const hash = state.messagesRoomId ? `#/room/${encodeURIComponent(state.messagesRoomId)}` : '';
+          frame.src = `/element/${hash}`;
           showToast('Reloading Element client...', 'info');
+        }
+      } else if (action === 'messages-open-room') {
+        const roomId = btn.dataset.room || '';
+        if (!roomId) return;
+        state.messagesRoomId = roomId;
+        const frame = document.getElementById('polaris-element-frame');
+        const nextHash = `#/room/${encodeURIComponent(roomId)}`;
+        if (frame) {
+          try {
+            if (frame.contentWindow?.location) {
+              frame.contentWindow.location.hash = nextHash;
+            } else {
+              frame.src = `/element/${nextHash}`;
+            }
+          } catch {
+            frame.src = `/element/${nextHash}`;
+          }
+        } else {
+          render();
         }
       } else if (action === 'matrix-backup' && bridge.createMatrixBackup) {
         state.matrixBackingUp = true;

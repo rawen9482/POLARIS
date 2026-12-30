@@ -36,6 +36,7 @@ const bridge = {
   requiresAuth: true,
   canMessageAlie: false,
   hasEmbeddedAlie: false,
+  hasMatrixBots: false,
   canAttachContext: false,
   canOpenFile: true,
   canOpenLocalPath: false,
@@ -58,12 +59,15 @@ const bridge = {
   async login(token) {
     const res = await api('/api/auth/login', { method: 'POST', body: { token } });
     const hasAlie = Boolean(res?.alieAvailable);
+    const hasBots = Boolean(res?.matrixBotsAvailable);
     bridge.hasEmbeddedAlie = hasAlie;
-    bridge.canMessageAlie = hasAlie;
+    bridge.hasMatrixBots = hasBots;
+    bridge.canMessageAlie = hasAlie || hasBots;
     return res;
   },
   async logout() {
     bridge.hasEmbeddedAlie = false;
+    bridge.hasMatrixBots = false;
     bridge.canMessageAlie = false;
     return api('/api/auth/logout', { method: 'POST' });
   },
@@ -183,6 +187,7 @@ const bridge = {
 
   getMatrixStatus: () => api('/api/matrix/status'),
   createMatrixBackup: () => api('/api/matrix/backup', { method: 'POST', body: {} }),
+  dispatchMatrixAgent: (body) => api('/api/matrix/dispatch', { method: 'POST', body }),
 };
 
 const ui = createPolarisApp({ root, bridge });
@@ -195,8 +200,10 @@ async function boot() {
     const res = await fetch('/api/ping', { credentials: 'same-origin' });
     const data = await res.json();
     const hasAlie = Boolean(data.authenticated && data.alieAvailable);
+    const hasBots = Boolean(data.authenticated && data.matrixBotsAvailable);
     bridge.hasEmbeddedAlie = hasAlie;
-    bridge.canMessageAlie = hasAlie;
+    bridge.hasMatrixBots = hasBots;
+    bridge.canMessageAlie = hasAlie || hasBots;
     ui.setAuthState({ authenticated: Boolean(data.authenticated), checkingAuth: false });
     if (data.authenticated) {
       await ui.loadTabData('home');

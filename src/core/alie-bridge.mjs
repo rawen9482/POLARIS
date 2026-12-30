@@ -258,6 +258,7 @@ export function createAlieRunner({
   cwd = os.homedir(),
   timeout = '5m',
   model = process.env.POLARIS_ALIE_MODEL || 'gemini-helium-medium',
+  agentRole = 'alie',
   spawnImpl = spawn,
   knownSecretsProvider = () => [],
 } = {}) {
@@ -305,11 +306,18 @@ export function createAlieRunner({
     }
 
     // Always respond in Dutch inside POLARIS (Windesheim lessons are in Dutch); keep technical terms/code natural.
-    const modeNote =
-      mode === 'prep'
-        ? ' Gebruik Voorbereidingsmodus: geef een korte, overzichtelijke sneak peek van de les (kernonderwerpen, wat je kunt verwachten, gevonden Brightspace-documenten en 1 snelle warm-up vraag).'
-        : '';
-    const cliPrompt = `[POLARIS taalregel: Antwoord uitsluitend in natuurlijk, duidelijk Nederlands. Houd code, commando's en vaste technische termen in het Engels waar dat normaal is.${modeNote}]\n\n${cleanPrompt}`;
+    let cliPrompt;
+    if (agentRole === 'jaha') {
+      cliPrompt = `[JAHA Fleet Ops taalregel: Je bent JAHA, de geïsoleerde serverbeheerder in ~/jaha/. Antwoord in helder, direct Nederlands (houd Linux-commando's, paden en technische termen in het Engels). Behoud strikte scheiding met ALIE.]\n\n${cleanPrompt}`;
+    } else {
+      const modeNote =
+        mode === 'prep'
+          ? ' Gebruik Voorbereidingsmodus: geef een korte, overzichtelijke sneak peek van de les (kernonderwerpen, wat je kunt verwachten, gevonden Brightspace-documenten en 1 snelle warm-up vraag).'
+          : mode === 'dojo'
+            ? ' Activeer de AI Study Dojo: begin met een korte diagnose of gerichte oefenvraag en begeleid de gebruiker stap voor stap in plaats van direct alle antwoorden weg te geven.'
+            : '';
+      cliPrompt = `[POLARIS taalregel: Antwoord uitsluitend in natuurlijk, duidelijk Nederlands. Houd code, commando's en vaste technische termen in het Engels waar dat normaal is.${modeNote}]\n\n${cleanPrompt}`;
+    }
 
     const args = ['-p', cliPrompt, '--output-format', 'stream-json', '--print-timeout', timeout];
     if (model) {

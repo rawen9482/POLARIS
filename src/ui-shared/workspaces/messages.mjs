@@ -44,6 +44,10 @@ function renderClientSubTab({ state, status, canEmbedElement }) {
   }
 
   const expanded = Boolean(state.messagesExpanded);
+  const bots = status?.bots;
+  const targetRoomHash = state.messagesRoomId
+    ? `#/room/${encodeURIComponent(state.messagesRoomId)}`
+    : '';
 
   return `
     <div class="messages-client-shell ${expanded ? 'is-expanded' : ''}">
@@ -51,7 +55,12 @@ function renderClientSubTab({ state, status, canEmbedElement }) {
         <div class="stream-actions">
           <span class="tag ${online ? 'tag-ok' : 'tag-danger'}">${online ? `${esc(status?.serverSoftware || 'Matrix')} ONLINE` : 'HOMESERVER OFFLINE'}</span>
           <span class="tag tag-info">E2EE DEFAULT</span>
-          <span class="tag">TAILNET ONLY</span>
+          ${
+            bots?.configured
+              ? `<button class="btn btn-sm btn-blue" data-action="messages-open-room" data-room="${esc(bots.alie?.roomId || '')}" title="Open ALIE room in Element">✦ ALIE</button>
+                 <button class="btn btn-sm btn-crimson" data-action="messages-open-room" data-room="${esc(bots.jaha?.roomId || '')}" title="Open JAHA room in Element">⚙ JAHA</button>`
+              : `<span class="tag">TAILNET ONLY</span>`
+          }
           ${state.matrixUnreadCount > 0 ? `<span class="tag tag-crimson">${state.matrixUnreadCount} UNREAD</span>` : ''}
         </div>
         <div class="stream-actions">
@@ -61,7 +70,7 @@ function renderClientSubTab({ state, status, canEmbedElement }) {
           <button class="btn btn-sm btn-blue" data-action="messages-reload-frame" title="Reload Element client">
             ${icon('sync', { size: 12 })} Reload
           </button>
-          <a class="btn btn-sm btn-primary" href="/element/" target="_blank" rel="noopener noreferrer">
+          <a class="btn btn-sm btn-primary" href="/element/${targetRoomHash}" target="_blank" rel="noopener noreferrer">
             Fullscreen &nearr;
           </a>
         </div>
@@ -71,7 +80,7 @@ function renderClientSubTab({ state, status, canEmbedElement }) {
         <iframe
           id="polaris-element-frame"
           class="messages-iframe"
-          src="/element/"
+          src="/element/${targetRoomHash}"
           title="POLARIS Element Matrix Client"
           allow="clipboard-read; clipboard-write; notifications"
         ></iframe>
@@ -102,6 +111,7 @@ function renderSecuritySetupSubTab({ state, status }) {
           <div class="hud-line"><span>Sliding Sync (Element X iOS)</span><span class="tag ${s.supportsSlidingSync ? 'tag-ok' : 'tag-warn'}">${s.supportsSlidingSync ? 'SUPPORTED (MSC3575)' : 'STANDARD SYNC'}</span></div>
           <div class="hud-line"><span>Open Registration</span><span class="tag ${s.registrationEnabled === false ? 'tag-ok' : 'tag-danger'}">${s.registrationEnabled === false ? 'CLOSED (403)' : s.registrationEnabled === true ? 'TOKEN-GATED' : 'UNKNOWN'}</span></div>
           <div class="hud-line"><span>Federation</span><span class="tag ${s.federationEnabled === false ? 'tag-info' : 'tag-warn'}">${s.federationEnabled === false ? 'DISABLED (PRIVATE TAILNET)' : s.federationEnabled === true ? 'ENABLED' : 'UNKNOWN'}</span></div>
+          <div class="hud-line"><span>ALIE &amp; JAHA Matrix Bridge</span><span class="tag ${s.bots?.running ? 'tag-ok' : s.bots?.configured ? 'tag-warn' : ''}">${s.bots?.running ? 'ACTIVE (@alie + @jaha)' : s.bots?.configured ? 'CONFIGURED' : 'NOT CONFIGURED'}</span></div>
         </div>
 
         <div class="band-header">

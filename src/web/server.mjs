@@ -28,6 +28,7 @@ import {
   proxyMatrixRequest,
   serveElementStaticAsset,
 } from '../core/matrix.mjs';
+import { createMatrixBotBridge } from '../core/matrix-bot.mjs';
 import { scanTineNotes } from '../core/tine-indexer.mjs';
 import { checkIntegrity, createBackup, listBackups, openDatabase } from '../core/db.mjs';
 import {
@@ -303,6 +304,7 @@ export function createPolarisWebServer({
   alieRunner = null,
   loginRateLimit = {},
   matrixConfig = null,
+  matrixBotBridge = null,
 } = {}) {
   const db = openDatabase(dataDir, { memory: memoryDb });
   const resolvedMatrix = { ...getDefaultMatrixConfig(dataDir), ...(matrixConfig || {}) };
@@ -316,6 +318,15 @@ export function createPolarisWebServer({
   const runner =
     alieRunner ||
     createAlieRunner({
+      knownSecretsProvider: () => [...getKnownSecretValues(dataDir), expectedToken],
+    });
+
+  const botsBridge =
+    matrixBotBridge ||
+    createMatrixBotBridge({
+      homeserverLocalUrl: resolvedMatrix.homeserverLocalUrl,
+      botsConfigPath: resolvedMatrix.botsConfigPath || '',
+      dataDir: memoryDb ? '' : dataDir,
       knownSecretsProvider: () => [...getKnownSecretValues(dataDir), expectedToken],
     });
 
@@ -426,7 +437,12 @@ export function createPolarisWebServer({
           ok: true,
           service: 'polaris-web',
           authenticated: authed,
-          ...(authed ? { alieAvailable: runner.getStatus().available } : {}),
+          ...(authed
+            ? {
+                alieAvailable: runner.getStatus().available,
+                matrixBotsAvailable: botsBridge.configured,
+              }
+            : {}),
         });
       }
 
@@ -456,7 +472,11 @@ export function createPolarisWebServer({
           'Set-Cookie',
           `${COOKIE_NAME}=${encodeURIComponent(expectedCookie)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000${secureFlag}`,
         );
-        return sendJson(res, 200, { ok: true, alieAvailable: runner.getStatus().available });
+        return sendJson(res, 200, {
+          ok: true,
+          alieAvailable: runner.getStatus().available,
+          matrixBotsAvailable: botsBridge.configured,
+        });
       }
 
       if (method === 'POST' && pathname === '/api/auth/logout') {
@@ -789,7 +809,19 @@ export function createPolarisWebServer({
 
         if (method === 'GET' && pathname === '/api/matrix/status') {
           const status = await getMatrixStatus(resolvedMatrix);
-          return sendJson(res, 200, { ok: true, matrix: status });
+          return sendJson(res, 200, { ok: true, matrix: { ...status, bots: botsBridge.getStatus() } });
+        }
+
+        if (method === 'POST' && pathname === '/api/matrix/dispatch') {
+          const body = await readJsonBody(req);
+          const result = await botsBridge.dispatch({
+            agent: body.agent === 'jaha' ? 'jaha' : 'alie',
+            prompt: body.prompt,
+            mode: body.mode || 'general',
+            label: body.label || '',
+            newSession: body.newSession !== false,
+          });
+          return sendJson(res, result.ok ? 200 : result.configured === false ? 503 : 400, result);
         }
 
         if (method === 'POST' && pathname === '/api/matrix/backup') {
@@ -1055,12 +1087,14 @@ export function createPolarisWebServer({
       new Promise((resolve, reject) => {
         server.once('error', reject);
         server.listen(port, host, () => {
+          if (botsBridge.configured) botsBridge.start();
           const addr = server.address();
           resolve({ host: addr.address, port: addr.port, tokenCreated: tokenInfo.created });
         });
       }),
     close: async () => {
       runner.cancel();
+      botsBridge.stop();
       for (const t of timers) clearInterval(t);
       await new Promise((resolve) => server.close(() => resolve()));
       db.close();

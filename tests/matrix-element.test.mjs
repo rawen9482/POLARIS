@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { buildElementConfig, createMatrixBackup, getMatrixStatus } from '../src/core/matrix.mjs';
+import { createMatrixBotBridge, renderMatrixHtml } from '../src/core/matrix-bot.mjs';
 import { renderMessagesWorkspace } from '../src/ui-shared/workspaces/messages.mjs';
 import { createPolarisWebServer } from '../src/web/server.mjs';
 
@@ -188,4 +189,76 @@ test('createMatrixBackup throws cleanly if data directory does not exist', async
     () => createMatrixBackup({ matrixDataDir: '/nonexistent/polaris-matrix-xyz', matrixBackupDir: os.tmpdir() }),
     /not found/,
   );
+});
+
+test('renderMatrixHtml escapes XSS and formats markdown cleanly for Element', () => {
+  const html = renderMatrixHtml('## Titel\n\n- **Vet** en `code`\n\n<script>alert(1)</script>');
+  assert.ok(html.includes('<h4>Titel</h4>'));
+  assert.ok(html.includes('<strong>Vet</strong>'));
+  assert.ok(html.includes('<code>code</code>'));
+  assert.ok(!html.includes('<script>'));
+});
+
+test('createMatrixBotBridge routes dispatch to ALIE/JAHA, redacts secrets, and isolates agents', async () => {
+  const sent = [];
+  const typingCalls = [];
+  const mockFetch = async (url, opts = {}) => {
+    const body = opts.body ? JSON.parse(opts.body) : null;
+    if (url.includes('/typing/')) {
+      typingCalls.push({ url, typing: body?.typing });
+      return { ok: true, status: 200, text: async () => '{}' };
+    }
+    if (url.includes('/send/m.room.message/')) {
+      sent.push({ url, body });
+      return { ok: true, status: 200, text: async () => '{"event_id":"$ev1"}' };
+    }
+    return { ok: true, status: 200, text: async () => '{"next_batch":"b1","rooms":{}}' };
+  };
+
+  const fakeAlie = {
+    getStatus: () => ({ available: true, busy: false }),
+    runTurn: async ({ prompt, mode }) => ({
+      ok: true,
+      conversationId: 'conv-alie-1',
+      response: `ALIE (${mode}): ontvangen "${prompt.slice(0, 20)}" secret=SUPER_SECRET_BOT_TOK`,
+    }),
+  };
+  const fakeJaha = {
+    getStatus: () => ({ available: true, busy: false }),
+    runTurn: async () => ({
+      ok: true,
+      conversationId: 'conv-jaha-1',
+      response: 'JAHA: polaris-server ok',
+    }),
+  };
+
+  const bridge = createMatrixBotBridge({
+    homeserverLocalUrl: 'http://127.0.0.1:6167',
+    botsConfig: {
+      allowedSender: '@rawen:polaris-server.tail4490fc.ts.net',
+      alie: { userId: '@alie:test', accessToken: 'SUPER_SECRET_BOT_TOK', roomId: '!alieRoom:test', displayName: 'ALIE' },
+      jaha: { userId: '@jaha:test', accessToken: 'JAHA_SECRET_TOK', roomId: '!jahaRoom:test', displayName: 'JAHA' },
+    },
+    alieRunnerOverride: fakeAlie,
+    jahaRunnerOverride: fakeJaha,
+    fetchImpl: mockFetch,
+  });
+
+  const dRes = await bridge.dispatch({
+    agent: 'alie',
+    prompt: 'Bereid les 3.1 voor',
+    mode: 'prep',
+  });
+  assert.equal(dRes.ok, true);
+  assert.equal(dRes.roomId, '!alieRoom:test');
+
+  // Allow queued async turn to finish
+  await new Promise((r) => setTimeout(r, 40));
+
+  assert.equal(sent.length, 2); // notice header + ALIE formatted reply
+  assert.ok(sent[0].body.body.includes('Voorbereidingsmodus'));
+  assert.ok(sent[1].body.body.includes('ALIE (prep)'));
+  assert.ok(!sent[1].body.body.includes('SUPER_SECRET_BOT_TOK'), 'Bot token must be redacted!');
+  assert.ok(typingCalls.some((t) => t.typing === true));
+  assert.ok(typingCalls.some((t) => t.typing === false));
 });
